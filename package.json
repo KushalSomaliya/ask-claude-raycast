@@ -30,7 +30,7 @@
     {
       "name": "apiKey",
       "title": "Anthropic API Key",
-      "description": "Your own key from platform.claude.com (starts with sk-ant-). Raycast stores it securely on this Mac; it is only ever sent to api.anthropic.com.",
+      "description": "Your own key from platform.claude.com (starts with sk-ant-). Raycast stores it securely on this Mac; it is only ever sent to api.anthropic.com. To replace it later, press ⌘K in Ask Claude and choose Change API Key.",
       "type": "password",
       "placeholder": "sk-ant-...",
       "required": true

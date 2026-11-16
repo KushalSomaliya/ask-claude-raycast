@@ -1,5 +1,11 @@
 # Ask Claude Changelog
 
+## [Change API Key] - 2026-11-16
+
+- Replace your API key from inside Ask Claude: `⌘K`, then **Change API Key**
+- The new key is checked with Anthropic first; if it isn't accepted, your current key stays in use
+- The model list switches to the new key's straight away
+
 ## [Images] - 2026-10-19
 
 - Paste a screenshot or image with ⌘V and ask Claude about it; ⌘⇧⌫ removes one before sending

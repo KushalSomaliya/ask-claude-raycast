@@ -11,7 +11,6 @@ import {
   confirmAlert,
   environment,
   getPreferenceValues,
-  openExtensionPreferences,
   showToast,
   updateCommandMetadata,
   useNavigation,
@@ -20,6 +19,8 @@ import { existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { useEffect, useRef, useState } from "react";
+import { ActiveKey, KEY_ITEM, SavedKey, parseSavedKey, replaceApiKey, resolveKey } from "./api-key";
+import { ApiKeyForm } from "./api-key-view";
 import { UpdateView } from "./update-view";
 import {
   clipboardPath,
@@ -161,6 +162,9 @@ function fallbackModelName(id: string): string {
 function modelName(id: string, models: ModelInfo[]): string {
   return models.find((m) => m.id === id)?.name ?? fallbackModelName(id);
 }
+
+/** The model to start on when none has been picked: the newest Haiku, or else the first in the list. */
+const defaultModel = (list: ModelInfo[]) => (list.find((m) => m.id.includes("haiku")) ?? list[0]).id;
 
 type Turn = { role: "user" | "assistant"; content: string; images?: string[] };
 
@@ -326,13 +330,9 @@ export function plainTranscript(chat: Chat): string {
 // API
 // ---------------------------------------------------------------------------
 
-/**
- * The key lives only in Raycast's password preference (stored securely by Raycast,
- * never in this extension's files) and is only ever sent to api.anthropic.com.
- */
-function resolveApiKey(prefs: Prefs): string {
-  return (prefs.apiKey ?? "").trim();
-}
+// The key lives only in Raycast's encrypted database: its password preference, or its local
+// storage once the key has been replaced with Change API Key (see api-key.ts). It is never in
+// this extension's files, and is only ever sent to api.anthropic.com.
 
 const headers = (apiKey: string) => ({
   "x-api-key": apiKey,
@@ -362,22 +362,13 @@ async function apiError(res: Response): Promise<ApiError> {
     /* keep raw text */
   }
   msg = redact(msg).slice(0, 300);
-  if (res.status === 401) msg = "Invalid API key. Update it in the extension preferences.";
+  if (res.status === 401) msg = "Invalid API key. Press ⌘K and choose Change API Key to replace it.";
   return new ApiError(res.status, `${res.status}: ${msg}`);
 }
 
-async function showKeyProblem(title: string) {
-  await showToast({
-    style: Toast.Style.Failure,
-    title,
-    message: "Open the extension preferences to add your Anthropic API key",
-    primaryAction: { title: "Open Preferences", onAction: () => openExtensionPreferences() },
-  });
-}
-
 /** Every model this API key can use, newest first, with Anthropic's display names. */
-export async function fetchModels(apiKey: string): Promise<ModelInfo[]> {
-  const res = await fetch("https://api.anthropic.com/v1/models?limit=1000", { headers: headers(apiKey) });
+export async function fetchModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
+  const res = await fetch("https://api.anthropic.com/v1/models?limit=1000", { headers: headers(apiKey), signal });
   if (!res.ok) throw await apiError(res);
   const json = (await res.json()) as { data?: { id: string; display_name?: string }[] };
   return (json.data ?? []).map((m) => ({ id: m.id, name: m.display_name || fallbackModelName(m.id) }));
@@ -657,6 +648,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   const busyRef = useRef(false);
   const pendingRef = useRef<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const savedKeyRef = useRef<SavedKey | null>(null); // the key entered with Change API Key, if any
 
   const initialText = (props.fallbackText ?? props.arguments?.prompt ?? "").trim();
   const launchedRef = useRef(false);
@@ -704,7 +696,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       storeModels(cached.list);
       return cached.list;
     }
-    const apiKey = resolveApiKey(prefs);
+    const apiKey = currentKey().key;
     if (!apiKey) return cached?.list;
     try {
       const list = await fetchModels(apiKey);
@@ -731,6 +723,79 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     await showToast({ style: Toast.Style.Success, title: `Now using ${modelName(id, models)}` });
   }
 
+  /** The model list belongs to the key: show the new key's models, and leave a model it can't use. */
+  async function adoptModels(list: ModelInfo[]) {
+    if (!list.length) return;
+    storeModels(list);
+    const unavailable = !list.some((m) => m.id === modelRef.current);
+    if (unavailable) applyModel(defaultModel(list));
+    try {
+      await LocalStorage.setItem(STORE.models, JSON.stringify({ at: Date.now(), list }));
+      if (unavailable) await LocalStorage.removeItem(STORE.model);
+    } catch {
+      /* only a cache; the list is fetched again when it's needed */
+    }
+  }
+
+  // ---- API key ------------------------------------------------------------
+
+  /** The key in use right now: the one entered with Change API Key, or else the one in Raycast's settings. */
+  function currentKey(): ActiveKey {
+    return resolveKey(prefs.apiKey ?? "", savedKeyRef.current);
+  }
+
+  /**
+   * Reads the key saved by Change API Key when Ask Claude opens. If a different key has been typed
+   * into Raycast's settings since, that one is in use now, and the saved key is deleted for good.
+   */
+  async function loadSavedKey(raw: string | undefined): Promise<SavedKey | null> {
+    const saved = parseSavedKey(raw);
+    if (!resolveKey(prefs.apiKey ?? "", saved).outdated) return saved;
+    await LocalStorage.removeItem(KEY_ITEM).catch(() => {
+      /* it's passed over either way, and deleted the next time Ask Claude opens */
+    });
+    return null;
+  }
+
+  /**
+   * Change API Key: checks the new key with Anthropic and only then lets it take over, so a
+   * mistyped or cancelled key never replaces one that works (the steps are in api-key.ts).
+   */
+  async function changeKey(input: string, signal: AbortSignal) {
+    const result = await replaceApiKey(input, {
+      store: LocalStorage,
+      settingsKey: prefs.apiKey ?? "",
+      saved: savedKeyRef.current,
+      verify: fetchModels,
+      signal,
+    });
+    if (!result.ok) return { ...result, message: redact(result.message) };
+    savedKeyRef.current = result.saved; // from here on, every request uses the new key
+    await adoptModels(result.verified).catch(() => {
+      /* the key is replaced whatever happens to the model list */
+    });
+    return result;
+  }
+
+  function openChangeKey() {
+    push(<ApiKeyForm current={currentKey()} onSubmit={changeKey} />);
+  }
+
+  async function showKeyProblem(title: string) {
+    await showToast({
+      style: Toast.Style.Failure,
+      title,
+      message: "Press ⌘K and choose Change API Key",
+      primaryAction: {
+        title: "Change API Key",
+        onAction: (toast) => {
+          toast.hide();
+          openChangeKey();
+        },
+      },
+    });
+  }
+
   // ---- chat actions -------------------------------------------------------
 
   /**
@@ -739,7 +804,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
    */
   async function maybeGenerateTitle(chatId: string) {
     if (prefs.aiTitles === false) return;
-    const apiKey = resolveApiKey(prefs);
+    const apiKey = currentKey().key;
     const chat = chatsRef.current.find((c) => c.id === chatId);
     if (!apiKey || !chat || chat.aiTitled || chat.messages.length !== 2) return;
     const [q, a] = chat.messages;
@@ -761,7 +826,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       await showToast({ style: Toast.Style.Failure, title: "Claude is still replying", message: "Press ⌘. to stop it" });
       return;
     }
-    const apiKey = resolveApiKey(prefs);
+    const apiKey = currentKey().key;
     if (!apiKey) {
       await showKeyProblem("No API key");
       return;
@@ -988,10 +1053,12 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     launchedRef.current = true;
 
     (async () => {
-      const [rawChats, savedModel] = await Promise.all([
+      const [rawChats, savedModel, rawKey] = await Promise.all([
         LocalStorage.getItem<string>(STORE.chats),
         LocalStorage.getItem<string>(STORE.model),
+        LocalStorage.getItem<string>(KEY_ITEM),
       ]);
+      savedKeyRef.current = await loadSavedKey(rawKey); // before anything below can send a request
       const saved = loadSavedChats(rawChats);
       pruneImages(imgDir, new Set(saved.flatMap((c) => c.messages.flatMap((m) => m.images ?? []))), keepImageDays(prefs));
       const fresh = emptyChat();
@@ -1005,9 +1072,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       if (initialText) ask(initialText);
 
       const list = await loadModels();
-      if (!savedModel && list?.length) {
-        applyModel((list.find((m) => m.id.includes("haiku")) ?? list[0]).id); // newest Haiku by default
-      }
+      if (!savedModel && list?.length) applyModel(defaultModel(list));
     })();
   }, []);
 
@@ -1165,7 +1230,10 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
           />
         </ActionPanel.Section>
 
-        {updateCount > 0 ? null : <ActionPanel.Section>{updateAction}</ActionPanel.Section>}
+        <ActionPanel.Section>
+          {updateCount > 0 ? null : updateAction}
+          <Action title="Change API Key" icon={Icon.Key} onAction={openChangeKey} />
+        </ActionPanel.Section>
       </ActionPanel>
     );
   };

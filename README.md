@@ -32,9 +32,16 @@ When Terminal says **built extension successfully**, press `Ctrl+C`. The extensi
 
 1. Create a key at **platform.claude.com → API keys**. Use your own account; don't share keys between people.
 2. Open **Ask Claude** in Raycast. On first launch it asks for the key; paste it and continue.
-   To change it later: open Ask Claude, press `⌘K`, then **Configure Extension**.
 
 Tip: set a monthly **spend limit** on the workspace the key belongs to in the Claude Console, so a leaked key can't run up a big bill.
+
+### Changing the key
+
+Open Ask Claude, press `⌘K`, choose **Change API Key**, paste the new key and press `⌘↵`. Ask Claude checks it with Anthropic before anything changes: if the key isn't accepted, or can't be checked because you're offline, your current key stays in use. Once it's accepted, the new key takes over straight away, along with the list of models it can use.
+
+Replacing a key here doesn't cancel the old one. If you no longer use it, delete it in the Claude Console (on the Change API Key screen, `⌘K` then **Open Claude Console** takes you there).
+
+The key you typed on first launch stays in Raycast's own settings, unused, because an extension can't change that field. If you later type a different key there (`⌘K`, then **Configure Extension**), that one becomes the key in use.
 
 ## Images
 
@@ -81,8 +88,9 @@ If Ask Claude ever won't open, update from Terminal instead: run `git pull && np
 
 ## Privacy and security
 
-- Your API key is stored by Raycast in its secure preference storage. It is **not** written to any file in this folder, so sharing this folder never shares your key.
+- Your API key is stored by Raycast in its encrypted database on your Mac, whether you typed it on first launch or replaced it with **Change API Key**. It is **not** written to any file in this folder, so sharing this folder never shares your key.
+- **Change API Key** hides what you type and only ever shows a key's last four characters. What you paste is sent to `api.anthropic.com` to be checked only if it's shaped like an Anthropic key (starts with `sk-ant-`), so something else pasted by mistake never leaves your Mac.
 - Your questions and chats go to one server only: `https://api.anthropic.com`. The update check talks to this extension's GitHub repo (a plain `git fetch`), which sends nothing about you or your chats.
 - Chats and the model list are saved in Raycast's local storage on your Mac, and pasted images in Ask Claude's folder there. Nothing is sent anywhere else.
 - Error messages are scrubbed of anything that looks like an API key.
-- If a key ever leaks, delete it in the Claude Console and create a new one.
+- If a key ever leaks, delete it in the Claude Console, create a new one, and switch to it with **Change API Key**.
