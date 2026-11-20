@@ -1,5 +1,10 @@
 # Ask Claude Changelog
 
+## [Fast Mode] - 2026-11-20
+
+- `⌘⇧F` turns fast mode on or off for Claude Opus 5.5, Fable 5.2 and Mythos 5.2: answers are written up to 2.5× faster, at twice the token price
+- When fast mode can't take a question (it has its own rate limit), it's sent again at standard speed
+
 ## [Change API Key] - 2026-11-16
 
 - Replace your API key from inside Ask Claude: `⌘K`, then **Change API Key**

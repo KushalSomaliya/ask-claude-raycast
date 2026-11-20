@@ -55,6 +55,12 @@ Claude searches the web on its own when a question needs current information (pr
 
 Claude can also **read links**: paste a URL ("summarize https://…") and it opens the page. It only opens links from your messages or its own search results. There's no extra fee; the page text counts as tokens, capped at about 30k per page. Turn it off with **Read Links** in Configure Extension.
 
+## Fast mode
+
+Claude Opus 5.5, Fable 5.2 and Mythos 5.2 have a fast mode: the same model, writing its answer up to 2.5 times faster, with tokens billed at twice the usual price. With one of them selected, press `⌘⇧F` (or `⌘K`, then **Turn On Fast Mode**). The title bar shows **· Fast** while it's on. `⌘⇧F` again turns it off, and so does switching to a model that doesn't have one.
+
+It speeds up how quickly Claude thinks and writes, so it shows most on longer answers; a web search takes as long as before. Fast mode has its own rate limit on your account: when it can't take a question, Ask Claude sends it again at standard speed and price, and tells you. Anthropic doesn't offer fast mode to new accounts that are still on its Evaluation usage tier.
+
 ## Chat titles
 
 After a chat's first answer, Claude gives it a short title (2–6 words) using the fastest model your key has. It's one tiny extra request per chat. Turn it off with **Chat Titles** in Configure Extension.
@@ -77,6 +83,7 @@ If Ask Claude ever won't open, update from Terminal instead: run `git pull && np
 | `⌘1`–`⌘9` | Jump to a chat |
 | `⌘N` | New chat |
 | `⌘P` | Switch model |
+| `⌘⇧F` | Fast mode on / off (Opus 5.5, Fable 5.2, Mythos 5.2) |
 | `⌘.` | Stop the answer |
 | `⌘E` | Show the full conversation (long chats show the latest messages first) |
 | `⌘↵` | Copy last answer |

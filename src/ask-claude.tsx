@@ -80,7 +80,15 @@ type ModelInfo = { id: string; name: string };
 const FALLBACK_MODEL = "claude-haiku-5-5"; // only used until the live model list loads
 const MAX_TOKENS = 2048;
 const MODELS_TTL_MS = 24 * 60 * 60 * 1000; // refresh the model list once a day
-const STORE = { chats: "chats", model: "model", models: "models" };
+const STORE = { chats: "chats", model: "model", models: "models", fast: "fast" };
+
+/**
+ * The models with a fast mode: the same model, writing up to 2.5x faster, for twice the token
+ * price. Anthropic's model list doesn't say which have one, so they are named here, from
+ * platform.claude.com/docs/en/build-with-claude/fast-mode. Left out are the models where it is
+ * an invite-only preview (Claude Opus 5) or being withdrawn (Claude Opus 4.8).
+ */
+const FAST_MODELS = ["claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2"];
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -165,6 +173,18 @@ function modelName(id: string, models: ModelInfo[]): string {
 
 /** The model to start on when none has been picked: the newest Haiku, or else the first in the list. */
 const defaultModel = (list: ModelInfo[]) => (list.find((m) => m.id.includes("haiku")) ?? list[0]).id;
+
+/** Whether a model has a fast mode (a dated id such as claude-opus-5-5-20260921 counts too). */
+export function hasFastMode(id: string): boolean {
+  return FAST_MODELS.some((m) => id === m || id.startsWith(`${m}-`));
+}
+
+/** For someone on a model without fast mode: the ones to switch to, from their own key's list when it has any. */
+export function fastModeHint(models: ModelInfo[]): string {
+  const mine = models.filter((m) => hasFastMode(m.id)).map((m) => m.name);
+  const names = (mine.length ? mine : FAST_MODELS.map(fallbackModelName)).map((n) => n.replace(/^Claude /, ""));
+  return `Try ${names.join(" or ")} (⌘P)`;
+}
 
 type Turn = { role: "user" | "assistant"; content: string; images?: string[] };
 
@@ -470,6 +490,7 @@ export type StreamHandlers = {
   onToolDone?: () => void;
   onFetched?: (source: Source) => void; // a page was read successfully
   onCitation?: (source: Source) => void;
+  onStandardSpeed?: (reason: string) => void; // fast mode couldn't take the request, so it went again without it
 };
 
 /**
@@ -581,9 +602,18 @@ export async function streamClaude(
 }
 
 /**
+ * Whether a request that asked for fast mode was turned down because of fast mode itself. It has
+ * its own rate limit and capacity (429, 529), and a model or an account can be without it.
+ */
+function fastModeUnavailable(err: unknown): err is ApiError {
+  if (!(err instanceof ApiError)) return false;
+  return err.status === 429 || err.status === 529 || (err.status < 500 && /speed|fast/i.test(err.message));
+}
+
+/**
  * Runs a full answer: streams, and if a long search pauses the turn ("pause_turn"), sends the
  * partial answer back so the API can continue. Falls back to no search if the account or model
- * doesn't allow the web search tool.
+ * doesn't allow the web search tool, and to standard speed if fast mode can't take the request.
  */
 export async function runAnswer(
   apiKey: string,
@@ -592,9 +622,26 @@ export async function runAnswer(
   initialTools: Block[] | undefined,
   on: StreamHandlers,
   signal: AbortSignal,
+  fast = false,
 ): Promise<void> {
   let convo = [...messages];
   let tools = initialTools;
+
+  // A request fast mode turns down hasn't written anything yet, so it's safe to send again at
+  // standard speed (and price). The rest of the answer then stays at that speed.
+  const send = async (body: Block) => {
+    if (fast) {
+      try {
+        return await streamClaude(apiKey, { ...body, speed: "fast" }, on, signal);
+      } catch (err) {
+        if (!fastModeUnavailable(err)) throw err;
+        fast = false;
+        on.onStandardSpeed?.(err.message);
+      }
+    }
+    return streamClaude(apiKey, body, on, signal);
+  };
+
   for (let round = 0; round < 6; round++) {
     const body = {
       model,
@@ -605,7 +652,7 @@ export async function runAnswer(
     };
     let result: { stopReason: string | null; content: Block[] };
     try {
-      result = await streamClaude(apiKey, body, on, signal);
+      result = await send(body);
     } catch (err) {
       if (tools && round === 0 && err instanceof ApiError && err.status === 400 && /web.?(search|fetch)|tool/i.test(err.message)) {
         tools = undefined; // web tools not available for this account/model: answer without them
@@ -635,6 +682,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   const [expandedId, setExpandedId] = useState<string | null>(null); // chat showing its full history
   const [model, setModel] = useState(FALLBACK_MODEL);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [fast, setFast] = useState(false); // fast mode: only ever on while the model has one
   const [updateCount, setUpdateCount] = useState(() => lastUpdateCount(environment.supportPath, folder));
   const [pending, setPending] = useState<string[]>([]); // pasted images waiting to be sent
   const [attaching, setAttaching] = useState(false);
@@ -645,6 +693,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   const selectedRef = useRef<string | undefined>(undefined);
   const modelRef = useRef(FALLBACK_MODEL);
   const modelsRef = useRef<ModelInfo[]>([]);
+  const fastRef = useRef(false);
   const busyRef = useRef(false);
   const pendingRef = useRef<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
@@ -683,6 +732,19 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   function applyModel(id: string) {
     modelRef.current = id;
     setModel(id);
+    if (fastRef.current && !hasFastMode(id)) {
+      // Fast mode doesn't carry over to a model without one.
+      saveFast(false).catch(() => {
+        /* it's off either way, and a leftover is cleared the next time Ask Claude opens */
+      });
+    }
+  }
+
+  /** Turns fast mode on or off, and keeps it that way for the next launch. */
+  async function saveFast(on: boolean) {
+    fastRef.current = on;
+    setFast(on);
+    await (on ? LocalStorage.setItem(STORE.fast, "on") : LocalStorage.removeItem(STORE.fast));
   }
 
   // ---- models -------------------------------------------------------------
@@ -718,9 +780,36 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   }
 
   async function switchModel(id: string) {
+    const wasFast = fastRef.current;
     applyModel(id);
     await LocalStorage.setItem(STORE.model, id);
-    await showToast({ style: Toast.Style.Success, title: `Now using ${modelName(id, models)}` });
+    await showToast({
+      style: Toast.Style.Success,
+      title: `Now using ${modelName(id, models)}`,
+      message: fastRef.current ? "Fast mode is on" : wasFast ? "Fast mode off (not on this model)" : undefined,
+    });
+  }
+
+  /**
+   * ⌘⇧F. Fast mode doubles the price of tokens, so it is only ever on for a model that has it,
+   * where the title shows it: it can't be left on unseen and start billing after a model switch.
+   */
+  async function toggleFast() {
+    const on = !fastRef.current;
+    if (on && !hasFastMode(modelRef.current)) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `No fast mode on ${modelName(modelRef.current, modelsRef.current)}`,
+        message: fastModeHint(modelsRef.current),
+      });
+      return;
+    }
+    await saveFast(on);
+    await showToast({
+      style: Toast.Style.Success,
+      title: on ? "Fast mode on" : "Fast mode off",
+      message: on ? "Faster answers, tokens cost 2×" : undefined,
+    });
   }
 
   /** The model list belongs to the key: show the new key's models, and leave a model it can't use. */
@@ -902,8 +991,16 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
           onToolDone: () => patchLast((m) => ({ ...m, activity: undefined })),
           onFetched: addSource,
           onCitation: addSource,
+          onStandardSpeed: (reason) => {
+            showToast({
+              style: Toast.Style.Failure,
+              title: "Fast mode unavailable",
+              message: `Sent at standard speed instead (${reason})`,
+            });
+          },
         },
         controller.signal,
+        fastRef.current,
       );
       patchLast((m) => ({ ...m, activity: undefined }));
     } catch (err) {
@@ -1053,10 +1150,11 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     launchedRef.current = true;
 
     (async () => {
-      const [rawChats, savedModel, rawKey] = await Promise.all([
+      const [rawChats, savedModel, rawKey, savedFast] = await Promise.all([
         LocalStorage.getItem<string>(STORE.chats),
         LocalStorage.getItem<string>(STORE.model),
         LocalStorage.getItem<string>(KEY_ITEM),
+        LocalStorage.getItem<string>(STORE.fast),
       ]);
       savedKeyRef.current = await loadSavedKey(rawKey); // before anything below can send a request
       const saved = loadSavedChats(rawChats);
@@ -1065,6 +1163,12 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       commit(() => [fresh, ...saved]);
       select(fresh.id);
       if (savedModel) applyModel(savedModel);
+      if (savedFast) {
+        // Fast mode is as it was left, unless the model it was left on doesn't have one (any more).
+        saveFast(hasFastMode(modelRef.current)).catch(() => {
+          /* it's set for this session either way */
+        });
+      }
       setLoaded(true);
 
       if (!resumeUpdate()) checkForUpdatesQuietly();
@@ -1090,7 +1194,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
 
   // ---- render -------------------------------------------------------------
 
-  const currentModel = modelName(model, models);
+  const currentModel = fast ? `${modelName(model, models)} · Fast` : modelName(model, models);
   const markUrl = `file://${encodeURI(`${environment.assetsPath}/thread-icon.png`)}`;
   const sorted = [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
   const selected = chats.find((c) => c.id === selectedId);
@@ -1193,6 +1297,12 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
 
         <ActionPanel.Section title={`Model · ${currentModel}`}>
           {modelMenu}
+          <Action
+            title={fast ? "Turn Off Fast Mode" : "Turn On Fast Mode"}
+            icon={fast ? Icon.BoltDisabled : Icon.Bolt}
+            shortcut={{ modifiers: ["cmd", "shift"], key: "f" }}
+            onAction={toggleFast}
+          />
           <Action title="Refresh Model List" icon={Icon.ArrowClockwise} onAction={() => loadModels(true)} />
         </ActionPanel.Section>
 
