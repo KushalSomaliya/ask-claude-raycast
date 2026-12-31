@@ -2,10 +2,14 @@
 import { Action, ActionPanel, Icon, LocalStorage } from "@raycast/api";
 import { useEffect, useState } from "react";
 import { EFFORTS, ModelInfo, modelName } from "./anthropic";
-import { SPELLING_EFFORT_ITEM, SPELLING_MODEL_ITEM, fastestModel, spellingEffort, spellingModel } from "./spelling";
+import { SPELLING_EFFORT_ITEM, SPELLING_MODEL_ITEM, canSkipThinking, fastestModel, spellingEffort, spellingModel } from "./spelling";
+
+const save = (item: string, value: string | undefined) =>
+  value ? LocalStorage.setItem(item, value) : LocalStorage.removeItem(item);
 
 /**
- * Both menus, for an action panel. `onChange` is told what's in use after a change, once it's saved.
+ * One menu for both, for an action panel: picking a model opens its effort levels, and picking a
+ * level sets the two together. `onChange` is told what's in use after that, once it's saved.
  */
 export function useSpellingSettings(models: ModelInfo[], onChange: (now: string) => void) {
   const [chosenModel, setChosenModel] = useState<string | undefined>();
@@ -18,40 +22,48 @@ export function useSpellingSettings(models: ModelInfo[], onChange: (now: string)
 
   const model = spellingModel(chosenModel, models);
   const effort = spellingEffort(chosenEffort, model, models);
-  const levels = models.find((m) => m.id === model)?.efforts ?? [];
+  const automatic = model !== chosenModel && !effort;
 
-  async function choose(item: string, value: string | undefined) {
-    if (value) await LocalStorage.setItem(item, value);
-    else await LocalStorage.removeItem(item);
-    const nextModel = item === SPELLING_MODEL_ITEM ? spellingModel(value, models) : model;
-    const nextEffort = spellingEffort(item === SPELLING_EFFORT_ITEM ? value : chosenEffort, nextModel, models);
-    if (item === SPELLING_MODEL_ITEM) setChosenModel(value);
-    else setChosenEffort(value);
-    onChange(settingsText(nextModel, nextEffort, models));
+  async function choose(nextModel?: string, nextEffort?: string) {
+    await Promise.all([save(SPELLING_MODEL_ITEM, nextModel), save(SPELLING_EFFORT_ITEM, nextEffort)]);
+    setChosenModel(nextModel);
+    setChosenEffort(nextEffort);
+    onChange(settingsText(spellingModel(nextModel, models), nextEffort, models));
   }
 
-  const option = (title: string, on: boolean, item: string, value?: string) => (
-    <Action
-      key={value ?? "automatic"}
-      title={title}
-      icon={on ? Icon.CheckCircle : Icon.Circle}
-      onAction={() => choose(item, value)}
-    />
-  );
+  const mark = (on: boolean) => (on ? Icon.CheckCircle : Icon.Circle);
+
+  const choice = ({ id, name, efforts = [] }: ModelInfo) => {
+    const inUse = id === model && !automatic;
+    // Nothing to pick between, so choosing the model is all there is to it.
+    if (!efforts.length) return <Action key={id} title={name} icon={mark(inUse)} onAction={() => choose(id)} />;
+    const now = effort ?? (canSkipThinking(id) ? undefined : "low"); // what it runs at with no level picked
+    return (
+      <ActionPanel.Submenu key={id} title={name} icon={mark(inUse)}>
+        {canSkipThinking(id) && (
+          <Action title="No Thinking · Fastest" icon={mark(inUse && !now)} onAction={() => choose(id)} />
+        )}
+        {efforts.map((level) => (
+          <Action
+            key={level}
+            title={`${EFFORTS[level] ?? level} Effort`}
+            icon={mark(inUse && level === now)}
+            onAction={() => choose(id, level)}
+          />
+        ))}
+      </ActionPanel.Submenu>
+    );
+  };
 
   return (
     <ActionPanel.Section title={`Fix Spelling · ${settingsText(model, effort, models)}`}>
       <ActionPanel.Submenu title="Spelling Model" icon={Icon.Bolt} shortcut={{ modifiers: ["cmd", "shift"], key: "p" }}>
-        {option(`Fastest · ${modelName(fastestModel(models), models)}`, model !== chosenModel, SPELLING_MODEL_ITEM)}
-        <ActionPanel.Section>
-          {models.map((m) => option(m.name, m.id === chosenModel, SPELLING_MODEL_ITEM, m.id))}
-        </ActionPanel.Section>
-      </ActionPanel.Submenu>
-      <ActionPanel.Submenu title="Spelling Effort" icon={Icon.Gauge} shortcut={{ modifiers: ["cmd", "shift"], key: "e" }}>
-        {option("Fastest · Thinks as Little as Possible", !effort, SPELLING_EFFORT_ITEM)}
-        <ActionPanel.Section title={levels.length ? undefined : `${modelName(model, models)} has no effort levels`}>
-          {levels.map((level) => option(EFFORTS[level], level === effort, SPELLING_EFFORT_ITEM, level))}
-        </ActionPanel.Section>
+        <Action
+          title={`Fastest · ${modelName(fastestModel(models), models)}`}
+          icon={mark(automatic)}
+          onAction={() => choose()}
+        />
+        <ActionPanel.Section title="Model, Then Effort">{models.map(choice)}</ActionPanel.Section>
       </ActionPanel.Submenu>
     </ActionPanel.Section>
   );

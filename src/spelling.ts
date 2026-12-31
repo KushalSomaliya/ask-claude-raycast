@@ -105,13 +105,16 @@ export function spellingEffort(chosen: string | undefined, model: string, models
   return chosen && (!levels || levels.includes(chosen)) ? chosen : undefined;
 }
 
+/** Haiku can answer without thinking first. The other current models can't. */
+export const canSkipThinking = (model: string) => model.includes("haiku");
+
 /**
  * How much the model thinks first, which is what costs time here. With no effort level picked,
- * as little as it can: Haiku can go without; the other current models can't, but think least at low.
+ * as little as it can: not at all, or else at low.
  */
 function thinkingSettings(model: string, effort: string | undefined): { thinking?: object; effort?: string } {
   if (effort) return { effort };
-  return model.includes("haiku") ? { thinking: { type: "disabled" } } : { effort: "low" };
+  return canSkipThinking(model) ? { thinking: { type: "disabled" } } : { effort: "low" };
 }
 
 // ---------------------------------------------------------------------------
