@@ -2,7 +2,7 @@
  * The Mac side of Fix Spelling: Raycast's calls for reading and pasting text, plus the small
  * helper that reads text at the cursor (assets/text-at-cursor.m), built the first time it's needed.
  */
-import { Clipboard, environment, getFrontmostApplication, getSelectedText } from "@raycast/api";
+import { Clipboard, closeMainWindow, environment, getFrontmostApplication, getSelectedText } from "@raycast/api";
 import { execFile } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "fs";
@@ -55,6 +55,7 @@ export async function currentMac(): Promise<Mac> {
     selectedText: () => getSelectedText().catch(() => ""),
     paste: (text) => Clipboard.paste(text),
     copy: (text) => Clipboard.copy(text),
+    closeRaycast: () => closeMainWindow(),
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     helper: async (...args) => {
       const answer = helper && (await run(helper, args, 5000));

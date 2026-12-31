@@ -4,6 +4,7 @@
 
 - New command: Fix Spelling corrects the word at the cursor, or the selected text, in any app; give it a hotkey in Raycast's settings
 - It reads the text around the word to work out what you meant, and shows a list when it isn't sure or when you press the hotkey again
+- It works on what you type in Raycast too; there, pressing the hotkey again swaps in the next spelling
 - Spelling has its own model and effort level, separate from chats, starting on the fastest
 
 ## [Change API Key] - 2026-11-16

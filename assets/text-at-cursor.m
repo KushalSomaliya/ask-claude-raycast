@@ -3,9 +3,13 @@
 // (see src/mac.ts). It uses the Accessibility access Raycast already has, and talks to nothing
 // but the app in front.
 //
-//   text-at-cursor read              the selection or cursor, and the text around it
-//   text-at-cursor select 12 4       select 4 characters from position 12
-//   text-at-cursor keys osL6 R1      press ⌥⇧← six times, then → once (o = ⌥, s = ⇧)
+//   text-at-cursor read auto           the selection or cursor, and the text around it
+//   text-at-cursor select app 12 4     select 4 characters from position 12
+//   text-at-cursor keys osL6 R1        press ⌥⇧← six times, then → once (o = ⌥, s = ⇧)
+//   text-at-cursor type there          type some text over what's selected
+//
+// macOS doesn't count Raycast as the app in front while its window is open over another app, so
+// `read` and `select` are told where to look: "app", "raycast", or "auto" for wherever you're typing.
 //
 // Prints a status and then its answer, separated by NUL characters. Positions count UTF-16 units,
 // the way both macOS and JavaScript do.
@@ -36,9 +40,8 @@ static NSString *textAttribute(AXUIElementRef element, CFStringRef name) {
   return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 
-// The text field (or whatever else has the keyboard) in the app in front.
-static id focusedElement(void) {
-  pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+// The text field (or whatever else has the keyboard) in an app.
+static id focusedElementOf(pid_t pid) {
   if (pid <= 0) return nil;
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 0.5);
@@ -47,6 +50,54 @@ static id focusedElement(void) {
   if (!focused || CFGetTypeID((__bridge CFTypeRef)focused) != AXUIElementGetTypeID()) return nil;
   AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)focused, 0.5);
   return focused;
+}
+
+static BOOL isRaycast(NSRunningApplication *app) {
+  return [app.bundleIdentifier hasPrefix:@"com.raycast"];
+}
+
+// Whether an app has a window floating over the others that's big enough to be Raycast's search
+// window, and not just a message at the bottom of the screen.
+static BOOL hasFloatingWindow(pid_t pid) {
+  CGWindowListOption visible = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+  NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(visible, kCGNullWindowID));
+  for (NSDictionary *window in windows) {
+    if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+    NSDictionary *bounds = window[(__bridge NSString *)kCGWindowBounds];
+    if ([window[(__bridge NSString *)kCGWindowLayer] intValue] > 0 && [bounds[@"Width"] doubleValue] >= 500 &&
+        [bounds[@"Height"] doubleValue] >= 50) return YES;
+  }
+  return NO;
+}
+
+// What has the keyboard in Raycast, if that's where you're typing.
+static id focusedInRaycast(void) {
+  AXUIElementRef everything = AXUIElementCreateSystemWide();
+  id focused = attribute(everything, CFSTR("AXFocusedUIElement"));
+  CFRelease(everything);
+  pid_t pid = 0;
+  if (focused && CFGetTypeID((__bridge CFTypeRef)focused) == AXUIElementGetTypeID() &&
+      AXUIElementGetPid((__bridge AXUIElementRef)focused, &pid) == kAXErrorSuccess &&
+      isRaycast([NSRunningApplication runningApplicationWithProcessIdentifier:pid])) return focused;
+  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (!isRaycast(app) || !hasFloatingWindow(app.processIdentifier)) continue;
+    focused = focusedElementOf(app.processIdentifier);
+    if (focused) return focused;
+  }
+  return nil;
+}
+
+// What has the keyboard in a place, and which place "auto" turned out to be.
+static id focusedElement(NSString *__strong *place) {
+  if (![*place isEqualToString:@"app"]) {
+    id focused = focusedInRaycast();
+    if (focused || [*place isEqualToString:@"raycast"]) {
+      *place = @"raycast";
+      return focused;
+    }
+    *place = @"app";
+  }
+  return focusedElementOf(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
 }
 
 static BOOL readRange(AXUIElementRef element, CFRange *range) {
@@ -71,31 +122,31 @@ static NSString *textInRange(AXUIElementRef element, CFRange range, NSString *wh
   return nil;
 }
 
-static void readText(void) {
-  __attribute__((objc_precise_lifetime)) id focused = focusedElement(); // kept alive for `element`
+static void readText(NSString *place) {
+  __attribute__((objc_precise_lifetime)) id focused = focusedElement(&place); // kept alive for `element`
   AXUIElementRef element = (__bridge AXUIElementRef)focused;
-  if (!focused) return print(@[ @"none", @"" ]);
+  if (!focused) return print(@[ @"none", place, @"" ]);
   NSString *role = textAttribute(element, CFSTR("AXRole")) ?: @"";
-  if ([textAttribute(element, CFSTR("AXSubrole")) isEqualToString:@"AXSecureTextField"]) return print(@[ @"secure" ]);
+  if ([textAttribute(element, CFSTR("AXSubrole")) isEqualToString:@"AXSecureTextField"]) return print(@[ @"secure", place ]);
 
   CFRange range;
-  if (!readRange(element, &range)) return print(@[ @"none", role ]);
+  if (!readRange(element, &range)) return print(@[ @"none", place, role ]);
   NSString *whole = textAttribute(element, CFSTR("AXValue"));
   id count = attribute(element, CFSTR("AXNumberOfCharacters"));
   CFIndex total = [count isKindOfClass:[NSNumber class]] ? [count integerValue] : (CFIndex)whole.length;
   CFIndex end = range.location + range.length;
-  if (end > total) return print(@[ @"none", role ]);
+  if (end > total) return print(@[ @"none", place, role ]);
 
   CFIndex from = MAX(0, range.location - kAround);
   NSString *before = textInRange(element, CFRangeMake(from, range.location - from), whole);
   NSString *selected = textInRange(element, range, whole);
   NSString *after = textInRange(element, CFRangeMake(end, MIN(kAround, total - end)), whole);
-  if (!before || !selected || !after) return print(@[ @"none", role ]);
-  print(@[ @"ok", [NSString stringWithFormat:@"%ld", (long)range.location], before, selected, after ]);
+  if (!before || !selected || !after) return print(@[ @"none", place, role ]);
+  print(@[ @"ok", place, [NSString stringWithFormat:@"%ld", (long)range.location], before, selected, after ]);
 }
 
-static void selectText(CFIndex location, CFIndex length) {
-  __attribute__((objc_precise_lifetime)) id focused = focusedElement(); // kept alive for `element`
+static void selectText(NSString *place, CFIndex location, CFIndex length) {
+  __attribute__((objc_precise_lifetime)) id focused = focusedElement(&place); // kept alive for `element`
   AXUIElementRef element = (__bridge AXUIElementRef)focused;
   if (!focused) return print(@[ @"none" ]);
   CFRange wanted = CFRangeMake(location, length), now;
@@ -143,12 +194,41 @@ static void pressKeys(int count, const char *specs[]) {
   print(@[ @"ok" ]);
 }
 
+// Types text the way an input method does: whole characters, whatever keyboard you have.
+static void typeText(NSString *text) {
+  waitForKeysUp();
+  CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+  for (NSUInteger from = 0; from < text.length;) {
+    NSUInteger to = from; // one key press holds 20 units at most, and mustn't split an emoji
+    while (to < text.length) {
+      NSUInteger next = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:to]);
+      if (next - from > 20 && to > from) break;
+      to = next;
+    }
+    NSMutableData *units = [NSMutableData dataWithLength:(to - from) * sizeof(unichar)];
+    [text getCharacters:units.mutableBytes range:NSMakeRange(from, to - from)];
+    for (int down = 1; down >= 0; down--) {
+      CGEventRef event = CGEventCreateKeyboardEvent(source, 0, down);
+      CGEventSetFlags(event, 0);
+      CGEventKeyboardSetUnicodeString(event, to - from, units.bytes);
+      CGEventPost(kCGHIDEventTap, event);
+      CFRelease(event);
+    }
+    usleep(5 * 1000);
+    from = to;
+  }
+  if (source) CFRelease(source);
+  usleep(50 * 1000);
+  print(@[ @"ok" ]);
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     NSString *command = argc > 1 ? @(argv[1]) : @"";
     if (!AXIsProcessTrusted()) print(@[ @"denied" ]);
-    else if ([command isEqualToString:@"read"]) readText();
-    else if ([command isEqualToString:@"select"] && argc == 4) selectText(atol(argv[2]), atol(argv[3]));
+    else if ([command isEqualToString:@"read"] && argc == 3) readText(@(argv[2]));
+    else if ([command isEqualToString:@"select"] && argc == 5) selectText(@(argv[2]), atol(argv[3]), atol(argv[4]));
+    else if ([command isEqualToString:@"type"] && argc == 3) typeText(@(argv[2]));
     else if ([command isEqualToString:@"keys"]) pressKeys(argc - 2, argv + 2);
     else return 2;
   }

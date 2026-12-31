@@ -3,71 +3,111 @@
  * clear fix is put in place without opening a window; otherwise the choices open in a list
  * (shown by Ask Claude's window, see spelling-list.tsx, so this stays a single command).
  */
-import {
-  LaunchType,
-  LocalStorage,
-  Toast,
-  closeMainWindow,
-  getPreferenceValues,
-  launchCommand,
-  showHUD,
-  showToast,
-} from "@raycast/api";
+import { LaunchType, LocalStorage, Toast, getPreferenceValues, launchCommand, showHUD, showToast } from "@raycast/api";
 import { currentMac } from "./mac";
-import { Suggestion, checkSpelling, problemText } from "./spelling";
-import { findTarget, replaceTarget } from "./target";
+import { SpellingError, Suggestion, checkSpelling, isSpellingSized, problemText } from "./spelling";
 import { outcomeText, short } from "./spelling-text";
+import { Mac, Target, findTarget, replaceTarget } from "./target";
 
 /** Pressing the hotkey again on the same word means the first answer wasn't right: show the others. */
 const LAST_ITEM = "lastSpelling";
 const AGAIN_MS = 20000;
 
-async function pressedAgain(text: string): Promise<boolean> {
+/** What the last run left in place, and the other spellings it knew of. */
+type Last = { text: string; others: string[]; at: number };
+
+async function lastRun(text: string): Promise<Last | undefined> {
   try {
-    const last = JSON.parse((await LocalStorage.getItem<string>(LAST_ITEM)) ?? "null");
-    return last?.text === text.trim() && Date.now() - last.at < AGAIN_MS;
+    const last = JSON.parse((await LocalStorage.getItem<string>(LAST_ITEM)) ?? "null") as Last | null;
+    return last && last.text === text.trim() && Date.now() - last.at < AGAIN_MS ? last : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-const remember = (text: string) => LocalStorage.setItem(LAST_ITEM, JSON.stringify({ text: text.trim(), at: Date.now() }));
+function remember(text: string, others: string[] = []) {
+  return LocalStorage.setItem(LAST_ITEM, JSON.stringify({ text: text.trim(), others, at: Date.now() }));
+}
+
+const check = (target: Target, choices: boolean) =>
+  checkSpelling(target, {
+    store: LocalStorage,
+    settingsKey: getPreferenceValues<{ apiKey?: string }>().apiKey ?? "",
+    choices,
+  });
 
 export default async function Command() {
-  await closeMainWindow(); // only open if this was started from Raycast's search instead of a hotkey
   const progress = await showToast({ style: Toast.Style.Animated, title: "Checking spelling…" });
+  let inRaycast = false;
+
+  /** The last word on how it went. A HUD closes Raycast's window, so not while someone's typing in it. */
+  async function finish(text: string, ok = true) {
+    if (inRaycast) {
+      progress.style = ok ? Toast.Style.Success : Toast.Style.Failure;
+      progress.title = text;
+    } else {
+      await progress.hide();
+      await showHUD(text);
+    }
+  }
+
   try {
     const mac = await currentMac();
     const target = await findTarget(mac);
-    const again = await pressedAgain(target.text);
-    const { apiKey } = getPreferenceValues<{ apiKey?: string }>();
-    const suggestion = await checkSpelling(target, { store: LocalStorage, settingsKey: apiKey ?? "", choices: again });
-    const { verdict, options, original } = suggestion;
-    await progress.hide();
+    inRaycast = target.inRaycast === true;
+    const last = await lastRun(target.text);
+    if (inRaycast) return await finish(...(await fixInRaycast(mac, target, last)));
 
-    if (options.length && (again || verdict === "choose")) {
-      await openList({ suggestion, target });
+    const suggestion = await check(target, !!last);
+    const { verdict, options, original } = suggestion;
+    if (options.length && (last || verdict === "choose")) {
+      await progress.hide();
+      if (!(await openList({ suggestion, target }))) await finish(`Did you mean: ${options.map(short).join(", ")}?`);
     } else if (verdict === "replace") {
       const outcome = await replaceTarget(mac, target, options[0]);
       await remember(options[0]);
-      await showHUD(outcomeText(outcome, original, options[0]));
-    } else if (again) {
-      await showHUD(`No other spellings for ${short(original)}`);
+      await finish(outcomeText(outcome, original, options[0]));
+    } else if (last) {
+      await finish(`No other spellings for ${short(original)}`);
     } else {
       await remember(original);
-      await showHUD(`${short(original)} looks right. Press again for other spellings`);
+      await finish(`${short(original)} looks right. Press again for other spellings`);
     }
   } catch (err) {
-    await progress.hide();
-    await showHUD(problemText(err));
+    inRaycast ||= err instanceof SpellingError && err.inRaycast;
+    await finish(problemText(err), false);
   }
 }
 
-async function openList(context: { suggestion: Suggestion; target: unknown }) {
+/**
+ * In Raycast the list would take the place of what's being typed. So the best guess goes straight
+ * in, and pressing the hotkey again swaps in the next one.
+ */
+async function fixInRaycast(mac: Mac, target: Target, last: Last | undefined): Promise<[text: string, ok?: boolean]> {
+  let options = last?.others ?? [];
+  if (!options.length) {
+    const found = await check(target, !!last);
+    options = found.options;
+    if (!last && found.verdict === "correct") {
+      await remember(target.text);
+      return [`${short(target.text)} looks right. Press again for other spellings`];
+    }
+    if (!last) options = options.filter((o) => isSpellingSized(target.text, o)); // no list to check a bigger change in
+    if (!options.length) return [`No other spellings for ${short(target.text)}`, false];
+  }
+  const [best, ...others] = options;
+  const outcome = await replaceTarget(mac, target, best);
+  await remember(best, others);
+  const next = outcome === "replaced" && others.length ? `. Press again for ${short(others[0])}` : "";
+  return [outcomeText(outcome, target.text, best) + next, outcome === "replaced"];
+}
+
+/** Opens the list in Ask Claude's window. False if Ask Claude is switched off in Raycast's settings. */
+async function openList(spelling: { suggestion: Suggestion; target: Target }): Promise<boolean> {
   try {
-    await launchCommand({ name: "ask-claude", type: LaunchType.UserInitiated, context: { spelling: context } });
+    await launchCommand({ name: "ask-claude", type: LaunchType.UserInitiated, context: { spelling } });
+    return true;
   } catch {
-    // Ask Claude is switched off in Raycast's settings, so there's no window to show the list in.
-    await showHUD(`Did you mean: ${context.suggestion.options.map(short).join(", ")}?`);
+    return false;
   }
 }

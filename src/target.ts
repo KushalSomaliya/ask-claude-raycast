@@ -5,6 +5,9 @@
  * Most apps describe their text to macOS (Accessibility), so it can be read without touching
  * anything. Apps that don't (Google Docs, VS Code) are read the way a person would do it: with
  * ⌥⇧ and the arrow keys, putting the cursor back afterwards.
+ *
+ * Raycast's own window is a case apart: it floats over the app in front, so reading and pasting
+ * the usual way would reach the app behind it. There, everything goes through the helper.
  * No Raycast imports, so it can be tested with plain Node.
  */
 import { SpellingError } from "./spelling";
@@ -16,6 +19,7 @@ export type Mac = {
   paste(text: string): Promise<void>;
   copy(text: string): Promise<void>;
   wait(ms: number): Promise<void>;
+  closeRaycast(): Promise<void>;
   /** Runs the helper and returns its answer. Status "missing" when it couldn't be built. */
   helper(...args: string[]): Promise<string[]>;
 };
@@ -26,6 +30,7 @@ export type Target = {
   after: string;
   /** Selected by the user; or a word at the cursor, found through Accessibility or with the arrow keys. */
   found: "selected" | "read" | "keys";
+  inRaycast?: boolean; // typed in Raycast itself, not in an app
   position?: number; // where the cursor is in the app's text ("read" only)
   start: number; // where the word starts and ends, counted from the cursor
   end: number;
@@ -66,11 +71,44 @@ export function wordAt(before: string, after: string): { text: string; start: nu
   return undefined;
 }
 
-/** Finds what to fix in the app in front, leaving its text, selection and cursor as they are. */
+/**
+ * Whether Raycast's search field holds what was typed to start Fix Spelling from there, rather
+ * than something to fix: "fix sp", "spell" and the like.
+ */
+export function isCommandSearch(text: string): boolean {
+  const name = "fixspelling";
+  let at = 0;
+  for (const letter of text.toLowerCase().replace(/\s/g, "")) {
+    at = name.indexOf(letter, at) + 1;
+    if (!at) return false;
+  }
+  return true;
+}
+
+/** Finds what to fix where you're typing, leaving the text, selection and cursor as they are. */
 export async function findTarget(mac: Mac): Promise<Target> {
+  let [status, place, ...answer] = await mac.helper("read", "auto");
+  if (status === "secure") throw new SpellingError("Passwords can't be checked", place === "raycast");
+  if (place === "raycast" && status === "ok") {
+    const [position, before, selected, after] = answer;
+    const around = { before, after, inRaycast: true };
+    if (selected.trim()) return { ...around, text: selected, found: "selected", position: Number(position), start: 0, end: 0 };
+    if (!isCommandSearch(before + after)) {
+      const word = wordAt(before, after);
+      if (!word) throw new SpellingError(CHECK_SELECT, true);
+      return { ...atCursor(word, before, after, "read", Number(position)), inRaycast: true };
+    }
+  }
+  if (place !== "app") {
+    // Started from Raycast's search: what to fix is in the app behind it.
+    await mac.closeRaycast();
+    if (place === "raycast") {
+      await mac.wait(150); // the app needs the keyboard back
+      [status, place, ...answer] = await mac.helper("read", "app");
+      if (status === "secure") throw new SpellingError("Passwords can't be checked");
+    }
+  }
   const editor = EDITORS.test(mac.app);
-  const [status, ...answer] = await mac.helper("read");
-  if (status === "secure") throw new SpellingError("Passwords can't be checked");
 
   if (status === "ok" && !editor) {
     const [position, before, selected, after] = answer;
@@ -134,11 +172,35 @@ async function readWithKeys(mac: Mac): Promise<{ before: string; after: string }
 /** How many times an arrow key has to be pressed to get past some text. */
 const presses = (text: string) => [...new Intl.Segmenter().segment(text)].length;
 
+/** Replaces something typed in Raycast. Pasting would go to the app behind it, so the fix is typed. */
+async function replaceInRaycast(mac: Mac, target: Target, fixed: string): Promise<boolean> {
+  if (/[\r\n]/.test(fixed)) return false; // typing a line break could send or run something
+  if (target.found === "selected") {
+    const [status, , position, , selected] = await mac.helper("read", "raycast");
+    if (status !== "ok" || selected !== target.text || Number(position) !== target.position) return false;
+  } else if (!(await selectWord(mac, target, "raycast"))) {
+    return false;
+  }
+  await mac.helper("type", fixed);
+  const [status, , , before] = await mac.helper("read", "raycast");
+  if (status !== "ok" || !before.endsWith(fixed.slice(-100))) return false;
+  if (gapAfter(target)) {
+    const cursor = target.position! + fixed.length - target.text.length;
+    await mac.helper("select", "raycast", String(cursor), "0");
+  }
+  return true;
+}
+
 /**
  * Replaces the target with its fix. If the text isn't what it was when it was read, or the app
  * can't be written to, the fix is copied instead and nothing in the app changes.
  */
 export async function replaceTarget(mac: Mac, target: Target, fixed: string): Promise<"replaced" | "copied"> {
+  if (target.inRaycast) {
+    if (await replaceInRaycast(mac, target, fixed)) return "replaced";
+    await mac.copy(fixed);
+    return "copied";
+  }
   if (TERMINALS.test(mac.app) || !(await selectTarget(mac, target))) {
     await mac.copy(fixed);
     return "copied";
@@ -156,20 +218,29 @@ export async function replaceTarget(mac: Mac, target: Target, fixed: string): Pr
 /** What's between the word and the cursor after it, such as the space in "thre |". */
 const gapAfter = (target: Target) => (target.end < 0 ? target.after.slice(0, -target.end) : "");
 
+/**
+ * Selects a word that was found by reading, as long as it's still there and the cursor hasn't
+ * moved. Undefined when that's so, but the word can't be selected this way.
+ */
+async function selectWord(mac: Mac, target: Target, place: "app" | "raycast"): Promise<boolean | undefined> {
+  const [status, , position, before, selected, after] = await mac.helper("read", place);
+  const word = status === "ok" && !selected && Number(position) === target.position && wordAt(before, after);
+  if (!word || word.text !== target.text || word.start !== target.start) return false;
+  const [done, text] = await mac.helper("select", place, String(target.position! + target.start), String(target.text.length));
+  return done === "ok" ? text === target.text : undefined;
+}
+
 /** Gets the target selected in the app, and makes sure that it really is what's selected. */
 async function selectTarget(mac: Mac, target: Target): Promise<boolean> {
   if (target.found === "selected") {
-    const [status, , , selected] = await mac.helper("read");
+    const [status, , , , selected] = await mac.helper("read", "app");
     const now = status === "ok" && selected && !EDITORS.test(mac.app) ? selected : await mac.selectedText();
     return now === target.text;
   }
 
   if (target.found === "read") {
-    const [status, position, before, selected, after] = await mac.helper("read");
-    const word = status === "ok" && !selected && Number(position) === target.position && wordAt(before, after);
-    if (!word || word.text !== target.text || word.start !== target.start) return false;
-    const [done, text] = await mac.helper("select", String(target.position! + target.start), String(target.text.length));
-    if (done === "ok") return text === target.text;
+    const selected = await selectWord(mac, target, "app");
+    if (selected !== undefined) return selected;
     // Some web pages can be read this way but not selected in; the cursor hasn't moved, so use the keys.
   }
 

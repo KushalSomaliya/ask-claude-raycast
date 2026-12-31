@@ -35,8 +35,15 @@ export type Suggestion = {
   ms: number; // how long Claude took
 };
 
-/** A problem that's already worded for the user. */
-export class SpellingError extends Error {}
+/** A problem that's already worded for the user. `inRaycast`: it's about text in Raycast's own window. */
+export class SpellingError extends Error {
+  constructor(
+    message: string,
+    public inRaycast = false,
+  ) {
+    super(message);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Models
@@ -229,7 +236,7 @@ export function editDistance(a: string, b: string): number {
  * Whether a fix is small enough to be only spelling. Anything bigger (Claude rewrote the text, or
  * followed something written in it) is shown first instead of going straight into the document.
  */
-function isSpellingSized(before: string, after: string): boolean {
+export function isSpellingSized(before: string, after: string): boolean {
   const limit = Math.max(5, Math.ceil(before.length * 0.3));
   return Math.abs(before.length - after.length) <= limit && editDistance(before, after) <= limit;
 }
