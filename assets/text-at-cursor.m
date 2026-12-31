@@ -231,7 +231,7 @@ static void pressKeys(int count, const char *specs[]) {
 }
 
 // Types text the way an input method does: whole characters, whatever keyboard you have.
-static void typeText(NSString *text) {
+static void enterText(NSString *text) {
   waitForKeysUp();
   CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
   for (NSUInteger from = 0; from < text.length;) {
@@ -264,7 +264,7 @@ int main(int argc, const char *argv[]) {
     if (!AXIsProcessTrusted()) print(@[ @"denied" ]);
     else if ([command isEqualToString:@"read"] && argc == 3) readText(@(argv[2]));
     else if ([command isEqualToString:@"select"] && argc == 5) selectText(@(argv[2]), atol(argv[3]), atol(argv[4]));
-    else if ([command isEqualToString:@"type"] && argc == 3) typeText(@(argv[2]));
+    else if ([command isEqualToString:@"type"] && argc == 3) enterText(@(argv[2]));
     else if ([command isEqualToString:@"keys"]) pressKeys(argc - 2, argv + 2);
     else return 2;
   }
