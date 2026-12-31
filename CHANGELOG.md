@@ -1,5 +1,11 @@
 # Ask Claude Changelog
 
+## [Fix Spelling] - 2026-12-31
+
+- New command: Fix Spelling corrects the selected text in any app; give it a hotkey in Raycast's settings
+- New command: Suggest Spelling lists several spellings to choose from, and opens by itself when Fix Spelling isn't sure
+- Spelling has its own model, separate from chats: the fastest your key has, or one you pick
+
 ## [Change API Key] - 2026-11-16
 
 - Replace your API key from inside Ask Claude: `⌘K`, then **Change API Key**

@@ -19,8 +19,11 @@ import { existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { useEffect, useRef, useState } from "react";
+import { ApiError, FALLBACK_MODEL, MODELS_ITEM, ModelInfo, apiError, fetchModels, headers, modelName, redact } from "./anthropic";
 import { ActiveKey, KEY_ITEM, SavedKey, parseSavedKey, replaceApiKey, resolveKey } from "./api-key";
 import { ApiKeyForm } from "./api-key-view";
+import { SPELLING_MODEL_ITEM } from "./spelling";
+import { SpellingModelMenu } from "./spelling-model-menu";
 import { UpdateView } from "./update-view";
 import {
   clipboardPath,
@@ -75,12 +78,10 @@ type Msg = {
   sources?: Source[]; // pages Claude cited or read
 };
 type Chat = { id: string; title: string; messages: Msg[]; updatedAt: number; aiTitled?: boolean };
-type ModelInfo = { id: string; name: string };
 
-const FALLBACK_MODEL = "claude-haiku-5-5"; // only used until the live model list loads
 const MAX_TOKENS = 2048;
 const MODELS_TTL_MS = 24 * 60 * 60 * 1000; // refresh the model list once a day
-const STORE = { chats: "chats", model: "model", models: "models" };
+const STORE = { chats: "chats", model: "model", models: MODELS_ITEM };
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -152,15 +153,6 @@ function toChat(raw: unknown): Chat | null {
 function titleFrom(question: string): string {
   const oneLine = question.replace(/\s+/g, " ").trim();
   return oneLine.length > 60 ? `${oneLine.slice(0, 57)}…` : oneLine;
-}
-
-function fallbackModelName(id: string): string {
-  const [family, ...ver] = id.replace(/^claude-/, "").split("-");
-  return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${ver.join(".")}`.trim();
-}
-
-function modelName(id: string, models: ModelInfo[]): string {
-  return models.find((m) => m.id === id)?.name ?? fallbackModelName(id);
 }
 
 /** The model to start on when none has been picked: the newest Haiku, or else the first in the list. */
@@ -329,50 +321,6 @@ export function plainTranscript(chat: Chat): string {
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
-
-// The key lives only in Raycast's encrypted database: its password preference, or its local
-// storage once the key has been replaced with Change API Key (see api-key.ts). It is never in
-// this extension's files, and is only ever sent to api.anthropic.com.
-
-const headers = (apiKey: string) => ({
-  "x-api-key": apiKey,
-  "anthropic-version": "2023-06-01",
-  "content-type": "application/json",
-});
-
-/** Hides anything that looks like an Anthropic key, in case an error ever echoes one. */
-export function redact(text: string): string {
-  return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, "sk-ant-•••");
-}
-
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-async function apiError(res: Response): Promise<ApiError> {
-  let msg = await res.text();
-  try {
-    msg = JSON.parse(msg).error.message;
-  } catch {
-    /* keep raw text */
-  }
-  msg = redact(msg).slice(0, 300);
-  if (res.status === 401) msg = "Invalid API key. Press ⌘K and choose Change API Key to replace it.";
-  return new ApiError(res.status, `${res.status}: ${msg}`);
-}
-
-/** Every model this API key can use, newest first, with Anthropic's display names. */
-export async function fetchModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
-  const res = await fetch("https://api.anthropic.com/v1/models?limit=1000", { headers: headers(apiKey), signal });
-  if (!res.ok) throw await apiError(res);
-  const json = (await res.json()) as { data?: { id: string; display_name?: string }[] };
-  return (json.data ?? []).map((m) => ({ id: m.id, name: m.display_name || fallbackModelName(m.id) }));
-}
 
 /** Cleans a model-written title: one line, no quotes or trailing punctuation, at most 60 chars. */
 export function cleanTitle(raw: string): string {
@@ -635,6 +583,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   const [expandedId, setExpandedId] = useState<string | null>(null); // chat showing its full history
   const [model, setModel] = useState(FALLBACK_MODEL);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [spellingChoice, setSpellingChoice] = useState<string | undefined>(); // Fix Spelling's own model, if one was picked
   const [updateCount, setUpdateCount] = useState(() => lastUpdateCount(environment.supportPath, folder));
   const [pending, setPending] = useState<string[]>([]); // pasted images waiting to be sent
   const [attaching, setAttaching] = useState(false);
@@ -721,6 +670,15 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     applyModel(id);
     await LocalStorage.setItem(STORE.model, id);
     await showToast({ style: Toast.Style.Success, title: `Now using ${modelName(id, models)}` });
+  }
+
+  /** Picks the model for Fix Spelling only; undefined goes back to the fastest one. */
+  async function switchSpellingModel(id: string | undefined) {
+    setSpellingChoice(id);
+    if (id) await LocalStorage.setItem(SPELLING_MODEL_ITEM, id);
+    else await LocalStorage.removeItem(SPELLING_MODEL_ITEM);
+    const name = id ? modelName(id, models) : "the fastest model";
+    await showToast({ style: Toast.Style.Success, title: `Fix Spelling now uses ${name}` });
   }
 
   /** The model list belongs to the key: show the new key's models, and leave a model it can't use. */
@@ -1053,10 +1011,11 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     launchedRef.current = true;
 
     (async () => {
-      const [rawChats, savedModel, rawKey] = await Promise.all([
+      const [rawChats, savedModel, rawKey, savedSpellingModel] = await Promise.all([
         LocalStorage.getItem<string>(STORE.chats),
         LocalStorage.getItem<string>(STORE.model),
         LocalStorage.getItem<string>(KEY_ITEM),
+        LocalStorage.getItem<string>(SPELLING_MODEL_ITEM),
       ]);
       savedKeyRef.current = await loadSavedKey(rawKey); // before anything below can send a request
       const saved = loadSavedChats(rawChats);
@@ -1065,6 +1024,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       commit(() => [fresh, ...saved]);
       select(fresh.id);
       if (savedModel) applyModel(savedModel);
+      setSpellingChoice(savedSpellingModel);
       setLoaded(true);
 
       if (!resumeUpdate()) checkForUpdatesQuietly();
@@ -1193,6 +1153,14 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
 
         <ActionPanel.Section title={`Model · ${currentModel}`}>
           {modelMenu}
+          {models.length > 0 && (
+            <SpellingModelMenu
+              title="Change Spelling Model"
+              models={models}
+              chosen={spellingChoice}
+              onChoose={switchSpellingModel}
+            />
+          )}
           <Action title="Refresh Model List" icon={Icon.ArrowClockwise} onAction={() => loadModels(true)} />
         </ActionPanel.Section>
 

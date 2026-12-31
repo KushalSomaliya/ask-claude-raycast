@@ -43,6 +43,21 @@ Replacing a key here doesn't cancel the old one. If you no longer use it, delete
 
 The key you typed on first launch stays in Raycast's own settings, unused, because an extension can't change that field. If you later type a different key there (`⌘K`, then **Configure Extension**), that one becomes the key in use.
 
+## Fix spelling anywhere
+
+Select a word or a few sentences in any app, press your hotkey, and the spelling is corrected right there. `⌘Z` undoes it in most apps.
+
+**Set it up once:**
+
+1. Open Raycast Settings (`⌘,` in Raycast) → **Extensions** → **Ask Claude**, and record a **Hotkey** for **Fix Spelling**. Extensions can't set one for you.
+2. If macOS or Raycast asks for Accessibility access, allow it (**System Settings → Privacy & Security → Accessibility → Raycast**). It's needed to read and replace selected text.
+
+If a word could be several things, a list opens instead: `Enter` puts the highlighted one in place, `Esc` leaves your text alone. To always pick from a list, use **Suggest Spelling**, which can have its own hotkey; it's also handy when a word is spelled right but isn't the one you meant.
+
+Only spelling changes: wording, grammar and punctuation stay as they were. With one word selected Claude can't tell whether you meant "their" or "there", so select the sentence for those.
+
+**Model:** Fix Spelling has its own model, separate from your chats. It starts on **Automatic**, the newest Haiku your key has, which is the fastest. To use another, press `⌘P` in Suggest Spelling, or `⌘K` then **Change Spelling Model** in Ask Claude. Suggest Spelling shows which model answered and how long it took, so you can compare.
+
 ## Images
 
 Copy a screenshot (`⌘⌃⇧4`), a picture from a web page, or an image file in Finder, then press `⌘V` in Ask Claude. A thumbnail shows under the chat; ask your question and press Enter (or just press Enter to send the image on its own). `⌘⇧⌫` removes an attached image before sending (with several, it lets you pick which). Pasting text with `⌘V` works as usual.
@@ -86,11 +101,20 @@ If Ask Claude ever won't open, update from Terminal instead: run `git pull && np
 | `⌘⌥C` | Copy conversation |
 | `⌃X` | Delete chat |
 
+In Suggest Spelling:
+
+| Keys | Action |
+| --- | --- |
+| `Enter` | Replace the selected text |
+| `⌘P` | Switch spelling model |
+| `⌘R` | Get more suggestions |
+
 ## Privacy and security
 
 - Your API key is stored by Raycast in its encrypted database on your Mac, whether you typed it on first launch or replaced it with **Change API Key**. It is **not** written to any file in this folder, so sharing this folder never shares your key.
 - **Change API Key** hides what you type and only ever shows a key's last four characters. What you paste is sent to `api.anthropic.com` to be checked only if it's shaped like an Anthropic key (starts with `sk-ant-`), so something else pasted by mistake never leaves your Mac.
-- Your questions and chats go to one server only: `https://api.anthropic.com`. The update check talks to this extension's GitHub repo (a plain `git fetch`), which sends nothing about you or your chats.
+- Your questions and chats, and the text you select for Fix Spelling or Suggest Spelling, go to one server only: `https://api.anthropic.com`. The update check talks to this extension's GitHub repo (a plain `git fetch`), which sends nothing about you or your chats.
+- Text checked for spelling isn't saved by this extension.
 - Chats and the model list are saved in Raycast's local storage on your Mac, and pasted images in Ask Claude's folder there. Nothing is sent anywhere else.
 - Error messages are scrubbed of anything that looks like an API key.
 - If a key ever leaks, delete it in the Claude Console, create a new one, and switch to it with **Change API Key**.
