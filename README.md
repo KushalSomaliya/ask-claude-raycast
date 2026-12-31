@@ -66,7 +66,7 @@ Claude also gets the text around the word, so it can tell "their" from "there", 
 
 **Model and effort:** Fix Spelling has its own, separate from your chats. Both start on **Fastest**: the newest Haiku your key has, thinking as little as it can. Change them with `⌘⇧P` and `⌘⇧E`, in the list or in Ask Claude. The list shows which model answered and how long it took, so you can compare. Higher effort is slower.
 
-**How it finds the word:** most apps let macOS read their text. In those that don't (Google Docs, VS Code), Fix Spelling selects a few words around the cursor with the keyboard to read them, then puts the cursor back, so you'll see a quick flash. The first run takes a second or two longer, while it builds a small helper on your Mac from `assets/text-at-cursor.m`. That uses Apple's command line tools, which come with git; without them, select the word first. In a terminal, select the word and the fix is copied for you to paste.
+**How it finds the word:** most apps let macOS read their text. In those that don't (Google Docs, VS Code, some text boxes on web pages), Fix Spelling selects a few words around the cursor with the keyboard to read them, then puts the cursor back, so you'll see a quick flash. The first run takes a second or two longer, while it builds a small helper on your Mac from `assets/text-at-cursor.m`. That uses Apple's command line tools, which come with git; without them, select the word first. If the helper can't be built or run, the message says why. In a terminal, select the word and the fix is copied for you to paste.
 
 ## Images
 

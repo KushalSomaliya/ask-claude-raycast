@@ -35,11 +35,15 @@ export type Suggestion = {
   ms: number; // how long Claude took
 };
 
-/** A problem that's already worded for the user. `inRaycast`: it's about text in Raycast's own window. */
+/**
+ * A problem that's already worded for the user. `keepRaycast`: Raycast's window may be open with
+ * something typed in it, so don't close it to say this. `details`: what the Mac said about it.
+ */
 export class SpellingError extends Error {
   constructor(
     message: string,
-    public inRaycast = false,
+    public keepRaycast = false,
+    public details = "",
   ) {
     super(message);
   }

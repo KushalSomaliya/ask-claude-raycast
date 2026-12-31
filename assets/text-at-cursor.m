@@ -15,6 +15,9 @@
 // the way both macOS and JavaScript do.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static const CFIndex kAround = 300; // how much text to read on each side
 
@@ -52,26 +55,56 @@ static id focusedElementOf(pid_t pid) {
   return focused;
 }
 
+static BOOL readRange(AXUIElementRef element, CFRange *range) {
+  id value = attribute(element, CFSTR("AXSelectedTextRange"));
+  if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID()) return NO;
+  if (!AXValueGetValue((__bridge AXValueRef)value, kAXValueCFRangeType, range)) return NO;
+  return range->location >= 0 && range->length >= 0;
+}
+
 static BOOL isRaycast(NSRunningApplication *app) {
   return [app.bundleIdentifier hasPrefix:@"com.raycast"];
 }
 
-// Whether an app has a window floating over the others that's big enough to be Raycast's search
-// window, and not just a message at the bottom of the screen.
-static BOOL hasFloatingWindow(pid_t pid) {
+// Whether an app's window is in front of every other app's, and wide enough to be Raycast's search
+// window rather than a note or a message. Windows are listed from front to back.
+static BOOL hasSearchWindow(pid_t pid) {
   CGWindowListOption visible = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
   NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(visible, kCGNullWindowID));
   for (NSDictionary *window in windows) {
-    if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
     NSDictionary *bounds = window[(__bridge NSString *)kCGWindowBounds];
-    if ([window[(__bridge NSString *)kCGWindowLayer] intValue] > 0 && [bounds[@"Width"] doubleValue] >= 500 &&
-        [bounds[@"Height"] doubleValue] >= 50) return YES;
+    if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid) {
+      if ([bounds[@"Width"] doubleValue] >= 700 && [bounds[@"Height"] doubleValue] >= 50) return YES;
+    } else if ([window[(__bridge NSString *)kCGWindowLayer] intValue] == 0) {
+      return NO; // an ordinary window of another app
+    }
   }
   return NO;
 }
 
-// What has the keyboard in Raycast, if that's where you're typing.
-static id focusedInRaycast(void) {
+// The text field with the keyboard among an app's windows, for when the app itself doesn't say.
+static id focusedFieldInWindows(pid_t pid) {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.5);
+  id windows = attribute(app, CFSTR("AXWindows"));
+  CFRelease(app);
+  if (![windows isKindOfClass:[NSArray class]]) return nil;
+  NSMutableArray *queue = [NSMutableArray arrayWithArray:windows];
+  for (NSUInteger i = 0; i < queue.count && i < 400; i++) {
+    AXUIElementRef element = (__bridge AXUIElementRef)queue[i]; // kept alive by the queue
+    CFRange range;
+    id hasKeyboard = attribute(element, CFSTR("AXFocused"));
+    if ([hasKeyboard isKindOfClass:[NSNumber class]] && [hasKeyboard boolValue] && readRange(element, &range)) return queue[i];
+    id children = attribute(element, CFSTR("AXChildren"));
+    if ([children isKindOfClass:[NSArray class]]) [queue addObjectsFromArray:children];
+  }
+  return nil;
+}
+
+// What has the keyboard in Raycast, if that's where you're typing. `open` says whether its search
+// window is there, even when nothing in it can be read.
+static id focusedInRaycast(BOOL *open) {
+  *open = YES;
   AXUIElementRef everything = AXUIElementCreateSystemWide();
   id focused = attribute(everything, CFSTR("AXFocusedUIElement"));
   CFRelease(everything);
@@ -80,31 +113,34 @@ static id focusedInRaycast(void) {
       AXUIElementGetPid((__bridge AXUIElementRef)focused, &pid) == kAXErrorSuccess &&
       isRaycast([NSRunningApplication runningApplicationWithProcessIdentifier:pid])) return focused;
   for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-    if (!isRaycast(app) || !hasFloatingWindow(app.processIdentifier)) continue;
-    focused = focusedElementOf(app.processIdentifier);
-    if (focused) return focused;
+    if (!isRaycast(app) || !hasSearchWindow(app.processIdentifier)) continue;
+    focused = nil;
+    for (int i = 0; i < 4; i++) { // a window drawn as a web page only describes itself once it's been asked
+      if (i) usleep(60 * 1000);
+      CFRange range;
+      focused = focusedElementOf(app.processIdentifier);
+      if (focused && readRange((__bridge AXUIElementRef)focused, &range)) return focused;
+      id field = focusedFieldInWindows(app.processIdentifier);
+      if (field) return field;
+    }
+    return focused;
   }
+  *open = NO;
   return nil;
 }
 
 // What has the keyboard in a place, and which place "auto" turned out to be.
 static id focusedElement(NSString *__strong *place) {
   if (![*place isEqualToString:@"app"]) {
-    id focused = focusedInRaycast();
-    if (focused || [*place isEqualToString:@"raycast"]) {
+    BOOL open;
+    id focused = focusedInRaycast(&open);
+    if (open || [*place isEqualToString:@"raycast"]) {
       *place = @"raycast";
       return focused;
     }
     *place = @"app";
   }
   return focusedElementOf(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
-}
-
-static BOOL readRange(AXUIElementRef element, CFRange *range) {
-  id value = attribute(element, CFSTR("AXSelectedTextRange"));
-  if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID()) return NO;
-  if (!AXValueGetValue((__bridge AXValueRef)value, kAXValueCFRangeType, range)) return NO;
-  return range->location >= 0 && range->length >= 0;
 }
 
 // The text in a range: asked for directly, or else cut out of the element's whole text.

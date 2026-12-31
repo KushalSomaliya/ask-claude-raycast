@@ -20,7 +20,7 @@ export type Mac = {
   copy(text: string): Promise<void>;
   wait(ms: number): Promise<void>;
   closeRaycast(): Promise<void>;
-  /** Runs the helper and returns its answer. Status "missing" when it couldn't be built. */
+  /** Runs the helper and returns its answer. If it can't be built or run: "missing", "", what's wrong, details. */
   helper(...args: string[]): Promise<string[]>;
 };
 
@@ -48,6 +48,8 @@ const EDITORS =
 const NOT_TEXT = /^AX(List|Outline|Table|Browser|Row|Cell|Button|RadioButton|CheckBox|PopUpButton|Menu\w*|Slider|Image|TabGroup|Toolbar)$/;
 
 const CHECK_SELECT = "Select a word first";
+const STAND_IN = "\uFFFC";
+const UNREADABLE = "Can't read the text here. Select the word first";
 
 // ---------------------------------------------------------------------------
 // Finding the word
@@ -89,7 +91,8 @@ export function isCommandSearch(text: string): boolean {
 export async function findTarget(mac: Mac): Promise<Target> {
   let [status, place, ...answer] = await mac.helper("read", "auto");
   if (status === "secure") throw new SpellingError("Passwords can't be checked", place === "raycast");
-  if (place === "raycast" && status === "ok") {
+  if (place === "raycast") {
+    if (status !== "ok") throw new SpellingError("Can't read what's typed in Raycast", true, answer[0]);
     const [position, before, selected, after] = answer;
     const around = { before, after, inRaycast: true };
     if (selected.trim()) return { ...around, text: selected, found: "selected", position: Number(position), start: 0, end: 0 };
@@ -98,39 +101,54 @@ export async function findTarget(mac: Mac): Promise<Target> {
       if (!word) throw new SpellingError(CHECK_SELECT, true);
       return { ...atCursor(word, before, after, "read", Number(position)), inRaycast: true };
     }
-  }
-  if (place !== "app") {
     // Started from Raycast's search: what to fix is in the app behind it.
     await mac.closeRaycast();
-    if (place === "raycast") {
-      await mac.wait(150); // the app needs the keyboard back
-      [status, place, ...answer] = await mac.helper("read", "app");
-      if (status === "secure") throw new SpellingError("Passwords can't be checked");
-    }
+    await mac.wait(150); // the app needs the keyboard back
+    [status, place, ...answer] = await mac.helper("read", "app");
+    if (status === "secure") throw new SpellingError("Passwords can't be checked");
   }
   const editor = EDITORS.test(mac.app);
+  const terminal = TERMINALS.test(mac.app);
 
-  if (status === "ok" && !editor) {
-    const [position, before, selected, after] = answer;
-    if (selected.trim()) return { text: selected, before, after, found: "selected", start: 0, end: 0 };
-    const word = !TERMINALS.test(mac.app) && wordAt(before, after);
-    if (word) return atCursor(word, before, after, "read", Number(position));
+  // Rich text boxes on web pages (Slack is one too) can answer with a stand-in for each paragraph
+  // instead of its text, or say that the cursor is at the start wherever it is.
+  const [position, before, marked, after] = status === "ok" && !editor ? answer : ["", "", "", ""];
+  const readable = !(before + marked + after).includes(STAND_IN);
+  const fromText = () => {
+    const word = readable && !terminal && wordAt(before, after);
+    return word ? atCursor(word, before, after, "read", Number(position)) : undefined;
+  };
+  if (readable) {
+    if (marked.trim()) return { text: marked, before, after, found: "selected", start: 0, end: 0 };
+    const word = before && fromText();
+    if (word) return word;
     // An empty answer can mean an empty field, but also an app that keeps its real text to itself.
-    if (before || after) throw new SpellingError(CHECK_SELECT);
+    if (before.trim()) throw new SpellingError(CHECK_SELECT);
   }
 
   const selected = await mac.selectedText();
   const wholeLine = editor && /^[^\n]*\n$/.test(selected);
-  if (selected.trim() && !wholeLine) return { text: selected, before: "", after: "", found: "selected", start: 0, end: 0 };
+  if (selected.trim() && !wholeLine) {
+    if (!place) await mac.closeRaycast(); // without the helper there's no telling whether it's open
+    return { text: selected, before: "", after: "", found: "selected", start: 0, end: 0 };
+  }
 
-  if (status === "denied") throw new SpellingError("Allow Raycast in System Settings → Privacy & Security → Accessibility");
-  if (status === "missing" || TERMINALS.test(mac.app) || (status === "none" && NOT_TEXT.test(answer[0] ?? ""))) {
+  if (status === "denied") {
+    throw new SpellingError("Allow Raycast in System Settings → Privacy & Security → Accessibility", true);
+  }
+  if (status === "missing") throw new SpellingError(answer[0], true, answer[1]);
+  if (terminal || (status === "none" && NOT_TEXT.test(answer[0] ?? ""))) throw new SpellingError(CHECK_SELECT);
+
+  if (readable && after && (await atStart(mac))) {
+    const word = fromText();
+    if (word) return word;
     throw new SpellingError(CHECK_SELECT);
   }
-  const { before, after } = await readWithKeys(mac);
-  const word = wordAt(before, after);
-  if (!word) throw new SpellingError(CHECK_SELECT);
-  return atCursor(word, before, after, "keys");
+  const near = await readWithKeys(mac);
+  const word = wordAt(near.before, near.after);
+  const known = near.before || near.after || (status === "ok" && readable);
+  if (!word) throw new SpellingError(known ? CHECK_SELECT : UNREADABLE);
+  return atCursor(word, near.before, near.after, "keys");
 }
 
 /** Splits the text around the cursor into the word and what's on either side of it. */
@@ -152,12 +170,26 @@ function atCursor(
   };
 }
 
+/** Whether the cursor really is at the start of the text: then there's nothing before it to select. */
+async function atStart(mac: Mac): Promise<boolean> {
+  await mac.helper("keys", "sL1");
+  if (!(await mac.selectedText())) return true;
+  await mac.helper("keys", "R1");
+  return false;
+}
+
 /** Selects a few words back and then forward to read them; → and ← put the cursor back in between. */
 async function readWithKeys(mac: Mac): Promise<{ before: string; after: string }> {
   await mac.helper("keys", "osL8");
   const before = await mac.selectedText();
   await mac.helper("keys", "R1");
-  if (!before) return { before: "", after: "" }; // the start of the text, or an app that can't be read
+  if (!before) {
+    // Either the app can't be read, or this is the start of the text and → went one character in.
+    await mac.helper("keys", "sL1");
+    const first = await mac.selectedText();
+    await mac.helper("keys", first ? "L1" : "R1");
+    if (!first) return { before: "", after: "" };
+  }
   await mac.helper("keys", "osR5");
   let after = await mac.selectedText();
   if (after.endsWith("\n")) after = ""; // nothing to select there, so an editor gave its whole line
@@ -234,7 +266,8 @@ async function selectWord(mac: Mac, target: Target, place: "app" | "raycast"): P
 async function selectTarget(mac: Mac, target: Target): Promise<boolean> {
   if (target.found === "selected") {
     const [status, , , , selected] = await mac.helper("read", "app");
-    const now = status === "ok" && selected && !EDITORS.test(mac.app) ? selected : await mac.selectedText();
+    const direct = status === "ok" && selected && !selected.includes(STAND_IN) && !EDITORS.test(mac.app);
+    const now = direct ? selected : await mac.selectedText();
     return now === target.text;
   }
 

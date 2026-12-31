@@ -38,13 +38,14 @@ const check = (target: Target, choices: boolean) =>
 
 export default async function Command() {
   const progress = await showToast({ style: Toast.Style.Animated, title: "Checking spelling…" });
-  let inRaycast = false;
+  let keepRaycast = false;
 
   /** The last word on how it went. A HUD closes Raycast's window, so not while someone's typing in it. */
-  async function finish(text: string, ok = true) {
-    if (inRaycast) {
+  async function finish(text: string, ok = true, details = "") {
+    if (keepRaycast) {
       progress.style = ok ? Toast.Style.Success : Toast.Style.Failure;
       progress.title = text;
+      progress.message = details || undefined;
     } else {
       await progress.hide();
       await showHUD(text);
@@ -54,9 +55,9 @@ export default async function Command() {
   try {
     const mac = await currentMac();
     const target = await findTarget(mac);
-    inRaycast = target.inRaycast === true;
+    keepRaycast = target.inRaycast === true;
     const last = await lastRun(target.text);
-    if (inRaycast) return await finish(...(await fixInRaycast(mac, target, last)));
+    if (target.inRaycast) return await finish(...(await fixInRaycast(mac, target, last)));
 
     const suggestion = await check(target, !!last);
     const { verdict, options, original } = suggestion;
@@ -74,8 +75,9 @@ export default async function Command() {
       await finish(`${short(original)} looks right. Press again for other spellings`);
     }
   } catch (err) {
-    inRaycast ||= err instanceof SpellingError && err.inRaycast;
-    await finish(problemText(err), false);
+    const known = err instanceof SpellingError ? err : undefined;
+    keepRaycast ||= known?.keepRaycast === true;
+    await finish(problemText(err), false, known?.details);
   }
 }
 
