@@ -19,11 +19,11 @@ import { existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { useEffect, useRef, useState } from "react";
-import { ApiError, FALLBACK_MODEL, MODELS_ITEM, ModelInfo, apiError, fetchModels, headers, modelName, redact } from "./anthropic";
+import { ApiError, FALLBACK_MODEL, MODELS_ITEM, ModelInfo, apiError, fetchModels, headers, isFresh, modelName, redact } from "./anthropic";
 import { ActiveKey, KEY_ITEM, SavedKey, parseSavedKey, replaceApiKey, resolveKey } from "./api-key";
 import { ApiKeyForm } from "./api-key-view";
-import { SPELLING_MODEL_ITEM } from "./spelling";
-import { SpellingModelMenu } from "./spelling-model-menu";
+import { SpellingContext, SpellingList } from "./spelling-list";
+import { useSpellingSettings } from "./spelling-settings";
 import { UpdateView } from "./update-view";
 import {
   clipboardPath,
@@ -80,7 +80,6 @@ type Msg = {
 type Chat = { id: string; title: string; messages: Msg[]; updatedAt: number; aiTitled?: boolean };
 
 const MAX_TOKENS = 2048;
-const MODELS_TTL_MS = 24 * 60 * 60 * 1000; // refresh the model list once a day
 const STORE = { chats: "chats", model: "model", models: MODELS_ITEM };
 
 // ---------------------------------------------------------------------------
@@ -570,7 +569,15 @@ export async function runAnswer(
 // Command
 // ---------------------------------------------------------------------------
 
-export default function Command(props: LaunchProps<{ arguments: { prompt?: string } }>) {
+type Launch = LaunchProps<{ arguments: { prompt?: string }; launchContext?: { spelling?: SpellingContext } }>;
+
+/** Fix Spelling borrows this window for its list, so it doesn't need a second command of its own. */
+export default function Command(props: Launch) {
+  const spelling = props.launchContext?.spelling;
+  return spelling ? <SpellingList {...spelling} /> : <AskClaude {...props} />;
+}
+
+function AskClaude(props: Launch) {
   const prefs = getPreferenceValues<Prefs>();
   const { push } = useNavigation();
   const folder = expandHome(prefs.sourceFolder?.trim() || DEFAULT_FOLDER);
@@ -583,7 +590,6 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   const [expandedId, setExpandedId] = useState<string | null>(null); // chat showing its full history
   const [model, setModel] = useState(FALLBACK_MODEL);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [spellingChoice, setSpellingChoice] = useState<string | undefined>(); // Fix Spelling's own model, if one was picked
   const [updateCount, setUpdateCount] = useState(() => lastUpdateCount(environment.supportPath, folder));
   const [pending, setPending] = useState<string[]>([]); // pasted images waiting to be sent
   const [attaching, setAttaching] = useState(false);
@@ -641,7 +647,7 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       await LocalStorage.getItem<string>(STORE.models),
       null,
     );
-    if (cached && !force && Date.now() - cached.at < MODELS_TTL_MS) {
+    if (cached && !force && isFresh(cached)) {
       storeModels(cached.list);
       return cached.list;
     }
@@ -670,15 +676,6 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     applyModel(id);
     await LocalStorage.setItem(STORE.model, id);
     await showToast({ style: Toast.Style.Success, title: `Now using ${modelName(id, models)}` });
-  }
-
-  /** Picks the model for Fix Spelling only; undefined goes back to the fastest one. */
-  async function switchSpellingModel(id: string | undefined) {
-    setSpellingChoice(id);
-    if (id) await LocalStorage.setItem(SPELLING_MODEL_ITEM, id);
-    else await LocalStorage.removeItem(SPELLING_MODEL_ITEM);
-    const name = id ? modelName(id, models) : "the fastest model";
-    await showToast({ style: Toast.Style.Success, title: `Fix Spelling now uses ${name}` });
   }
 
   /** The model list belongs to the key: show the new key's models, and leave a model it can't use. */
@@ -1011,11 +1008,10 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
     launchedRef.current = true;
 
     (async () => {
-      const [rawChats, savedModel, rawKey, savedSpellingModel] = await Promise.all([
+      const [rawChats, savedModel, rawKey] = await Promise.all([
         LocalStorage.getItem<string>(STORE.chats),
         LocalStorage.getItem<string>(STORE.model),
         LocalStorage.getItem<string>(KEY_ITEM),
-        LocalStorage.getItem<string>(SPELLING_MODEL_ITEM),
       ]);
       savedKeyRef.current = await loadSavedKey(rawKey); // before anything below can send a request
       const saved = loadSavedChats(rawChats);
@@ -1024,7 +1020,6 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
       commit(() => [fresh, ...saved]);
       select(fresh.id);
       if (savedModel) applyModel(savedModel);
-      setSpellingChoice(savedSpellingModel);
       setLoaded(true);
 
       if (!resumeUpdate()) checkForUpdatesQuietly();
@@ -1051,6 +1046,9 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
   // ---- render -------------------------------------------------------------
 
   const currentModel = modelName(model, models);
+  const spellingSettings = useSpellingSettings(models, (now) => {
+    showToast({ style: Toast.Style.Success, title: "Fix Spelling now uses", message: now });
+  });
   const markUrl = `file://${encodeURI(`${environment.assetsPath}/thread-icon.png`)}`;
   const sorted = [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
   const selected = chats.find((c) => c.id === selectedId);
@@ -1153,16 +1151,10 @@ export default function Command(props: LaunchProps<{ arguments: { prompt?: strin
 
         <ActionPanel.Section title={`Model · ${currentModel}`}>
           {modelMenu}
-          {models.length > 0 && (
-            <SpellingModelMenu
-              title="Change Spelling Model"
-              models={models}
-              chosen={spellingChoice}
-              onChoose={switchSpellingModel}
-            />
-          )}
           <Action title="Refresh Model List" icon={Icon.ArrowClockwise} onAction={() => loadModels(true)} />
         </ActionPanel.Section>
+
+        {models.length > 0 ? spellingSettings : null}
 
         <ActionPanel.Section>
           {(expandedId === chat.id || firstVisibleIndex(chat.messages) > 0) && (

@@ -7,13 +7,23 @@
  * this extension's files, and is only ever sent to api.anthropic.com.
  */
 
-export type ModelInfo = { id: string; name: string };
+/** `efforts` are the effort levels the model takes, lowest first; empty if it has none. */
+export type ModelInfo = { id: string; name: string; efforts?: string[] };
+
+/** Every effort level there is, lowest first, with the names to show for them. */
+export const EFFORTS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
 
 /** Only used until the live model list has been loaded once. */
 export const FALLBACK_MODEL = "claude-haiku-5-5";
 
 /** Where the list of models the key can use is kept in Raycast's local storage, as { at, list }. */
 export const MODELS_ITEM = "models";
+const MODELS_TTL_MS = 24 * 60 * 60 * 1000; // refresh the model list once a day
+
+/** Whether a saved model list can still be used. One saved before effort levels were kept can't. */
+export function isFresh(saved: { at: number; list: ModelInfo[] }): boolean {
+  return Date.now() - saved.at < MODELS_TTL_MS && saved.list.every((m) => m.efforts);
+}
 
 export const headers = (apiKey: string) => ({
   "x-api-key": apiKey,
@@ -51,8 +61,18 @@ export async function apiError(res: Response): Promise<ApiError> {
 export async function fetchModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
   const res = await fetch("https://api.anthropic.com/v1/models?limit=1000", { headers: headers(apiKey), signal });
   if (!res.ok) throw await apiError(res);
-  const json = (await res.json()) as { data?: { id: string; display_name?: string }[] };
-  return (json.data ?? []).map((m) => ({ id: m.id, name: m.display_name || fallbackModelName(m.id) }));
+  type Raw = { id: string; display_name?: string; capabilities?: { effort?: Record<string, { supported?: boolean } | boolean> } };
+  const json = (await res.json()) as { data?: Raw[] };
+  return (json.data ?? []).map((m) => {
+    const levels = m.capabilities?.effort;
+    const takes = (level: string) => {
+      const entry = levels?.[level];
+      return typeof entry === "object" && entry?.supported === true;
+    };
+    // Without that information, assume the usual levels: a model that refuses one is asked again without it.
+    const efforts = levels ? Object.keys(EFFORTS).filter(takes) : ["low", "medium", "high"];
+    return { id: m.id, name: m.display_name || fallbackModelName(m.id), efforts };
+  });
 }
 
 function fallbackModelName(id: string): string {
