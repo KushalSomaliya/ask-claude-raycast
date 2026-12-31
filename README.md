@@ -51,7 +51,7 @@ Press your hotkey in any app and the word at the cursor is corrected right there
 | --- | --- |
 | `hey thre │` | `thre`, the word before it |
 | `hey there hw│o are you` | `hwo`, the word it's in |
-| some text is selected | the selection, up to a few sentences |
+| some text is selected | every typo in it, up to a few sentences |
 
 **Set it up once:**
 
@@ -64,7 +64,7 @@ Claude also gets the text around the word, so it can tell "their" from "there", 
 
 **In Raycast itself:** it also works on what you're typing in Raycast, such as its search field or a question in Ask Claude. A list would cover what you're typing, so there the best guess goes straight in, and pressing the hotkey again swaps in the next one.
 
-**Model and effort:** Fix Spelling has its own setting, separate from your chats. It starts on **Fastest**: the newest Haiku your key has, without thinking first. To change it, press `⌘⇧P` in the list or in Ask Claude, pick a model, then pick its effort level. The list shows which model answered and how long it took, so you can compare. Higher effort is slower.
+**Model and effort:** Fix Spelling has its own setting, separate from your chats. It starts on **Fastest**: the newest Haiku your key has, without thinking first. When a newer Haiku comes out, it moves to that by itself within a day or so. To change it, press `⌘⇧P` in the list or in Ask Claude, pick a model, then pick its effort level. The list shows which model answered and how long it took, so you can compare. Higher effort is slower.
 
 **How it finds the word:** most apps let macOS read their text. In those that don't (Google Docs, VS Code, some text boxes on web pages), Fix Spelling selects a few words around the cursor with the keyboard to read them, then puts the cursor back, so you'll see a quick flash. The first run takes a second or two longer, while it builds a small helper on your Mac from `assets/text-at-cursor.m`. That uses Apple's command line tools, which come with git; without them, select the word first. If the helper can't be built or run, the message says why. In a terminal, select the word and the fix is copied for you to paste.
 

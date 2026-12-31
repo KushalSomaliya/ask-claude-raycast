@@ -87,7 +87,7 @@ export async function listModels(store: KeyStore, settingsKey: string): Promise<
   const cached = await cachedModels(store);
   if (cached.list.length && isFresh(cached)) return cached.list;
   try {
-    return await refreshModels(store, await activeKey(store, settingsKey));
+    return await refreshModels(store, await activeKey(store, settingsKey), AbortSignal.timeout(TIMEOUT_MS));
   } catch {
     return cached.list;
   }
@@ -130,32 +130,61 @@ const RULES = [
   "Fix misspelled words, typos, missing apostrophes, and a real word typed in place of the one the context clearly",
   "needs (their/there). Change nothing else: keep the wording, grammar, punctuation, capitalization and line breaks.",
   "Leave names, code, links, abbreviations, slang and words from other languages alone, also when those words are",
-  "typed in English letters. Keep British spelling British and American spelling American.",
-  "",
-  "Each entry in options replaces exactly what is inside <text>, with its spelling corrected, most likely first.",
+  "typed in English letters. British spellings (colour, centre, realise) are not misspellings, and neither are American",
+  "ones (color, center, realize): never turn one into the other.",
 ].join("\n");
 
-const DECIDE = [
+const WORD = [
+  "Each entry in options replaces exactly what is inside <text>, with its spelling corrected, most likely first.",
   'verdict is "correct" when nothing is misspelled: leave options empty.',
   'verdict is "fixed" when it is clear what was meant: give exactly one option.',
   'verdict is "unsure" when a misspelling could well be more than one word: give 2 to 5 options.',
 ].join("\n");
 
-const OFFER_CHOICES = [
-  "The writer wants to choose, so give options even when the text is already right. For a single word, give 3 to 5",
-  "words they may have meant here. For longer text, give up to 3 versions that differ only in the doubtful words. Never",
-  'give the text back unchanged as an option. verdict is "correct", "fixed" or "unsure" about the text as it stands.',
+const WORD_CHOICES = [
+  "Each entry in options replaces exactly what is inside <text>, most likely first. The writer wants to choose, so give",
+  "3 to 5 words they may have meant here, even when the text is already right. Never give the text back unchanged as an",
+  'option. verdict is "correct", "fixed" or "unsure" about the text as it stands.',
 ].join("\n");
 
-const SCHEMA = {
+// Asked for options the way a single word is, a fast model sometimes lists only the words it
+// corrected. So for a passage there's just one thing to fill in: the whole of it, corrected.
+const PASSAGE = [
+  "<text> holds several words, and any of them may be misspelled, so check every one. corrected is the whole text again,",
+  "from the first word to the last, with every misspelling corrected and every other word exactly as it was. Where a",
+  "misspelling could be more than one word, use the one that fits best.",
+].join("\n");
+
+const PASSAGE_CHOICES = [
+  "<text> holds several words, and any of them may be misspelled, so check every one. The writer wants to choose, so give",
+  "up to 3 versions in options. A version is always the whole text again, from the first word to the last, with every",
+  "misspelling corrected and every other word exactly as it was. Versions differ only in words that could have been meant",
+  "as something else. If there are none, give just the corrected text, or no options when nothing is misspelled either.",
+  'Never give the text back unchanged as an option. verdict is "correct", "fixed" or "unsure" about the text as it stands.',
+].join("\n");
+
+const isPassage = (text: string) => /\S\s+\S/.test(text);
+
+const object = (properties: Record<string, object>) => ({
   type: "object",
-  properties: {
-    options: { type: "array", items: { type: "string" } },
-    verdict: { type: "string", enum: ["correct", "fixed", "unsure"] },
-  },
-  required: ["options", "verdict"],
+  properties,
+  required: Object.keys(properties),
   additionalProperties: false,
-};
+});
+
+const OPTIONS = object({
+  options: { type: "array", items: { type: "string" } },
+  verdict: { type: "string", enum: ["correct", "fixed", "unsure"] },
+});
+
+const CORRECTED = object({ corrected: { type: "string" } });
+
+/** What to ask for, and the shape of the answer. */
+function request(text: string, choices: boolean): { system: string; schema: object } {
+  const passage = isPassage(text);
+  const task = choices ? (passage ? PASSAGE_CHOICES : WORD_CHOICES) : passage ? PASSAGE : WORD;
+  return { system: `${RULES}\n\n${task}`, schema: passage && !choices ? CORRECTED : OPTIONS };
+}
 
 export type Reply = { options: string[]; verdict: "correct" | "fixed" | "unsure" };
 
@@ -164,7 +193,8 @@ type Ask = { apiKey: string; model: string; effort?: string; passage: Passage; c
 async function send({ apiKey, model, effort, passage, choices, signal }: Ask): Promise<Reply> {
   const { text, before, after } = passage;
   const content = [before && `<before>${before}</before>`, `<text>${text}</text>`, after && `<after>${after}</after>`];
-  const request = async (settings: ReturnType<typeof thinkingSettings>) => {
+  const { system, schema } = request(text, choices);
+  const post = async (settings: ReturnType<typeof thinkingSettings>) => {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: headers(apiKey),
@@ -172,12 +202,12 @@ async function send({ apiKey, model, effort, passage, choices, signal }: Ask): P
       body: JSON.stringify({
         model,
         max_tokens: MAX_TOKENS,
-        system: `${RULES}\n\n${choices ? OFFER_CHOICES : DECIDE}`,
+        system,
         messages: [{ role: "user", content: content.filter(Boolean).join("\n") }],
         ...(settings.thinking && { thinking: settings.thinking }),
         output_config: {
           ...(settings.effort && { effort: settings.effort }),
-          format: { type: "json_schema", schema: SCHEMA },
+          format: { type: "json_schema", schema },
         },
       }),
     });
@@ -185,10 +215,10 @@ async function send({ apiKey, model, effort, passage, choices, signal }: Ask): P
     return readReply(await res.json());
   };
   try {
-    return await request(thinkingSettings(model, effort));
+    return await post(thinkingSettings(model, effort));
   } catch (err) {
     // A model that doesn't take these settings still works without them, just not at that speed.
-    if (err instanceof ApiError && err.status === 400 && /thinking|effort/i.test(err.message)) return request({});
+    if (err instanceof ApiError && err.status === 400 && /thinking|effort/i.test(err.message)) return post({});
     throw err;
   }
 }
@@ -199,7 +229,8 @@ export function readReply(json: unknown): Reply {
   if (stop_reason === "refusal") throw new SpellingError("Claude declined to check this text");
   if (stop_reason === "max_tokens") throw new SpellingError("That's too much text to check at once");
   try {
-    const reply = JSON.parse(content?.filter((b) => b.type === "text").pop()?.text ?? "") as Reply;
+    const reply = JSON.parse(content?.filter((b) => b.type === "text").pop()?.text ?? "") as Reply & { corrected?: unknown };
+    if (typeof reply.corrected === "string") return { options: [reply.corrected], verdict: "fixed" };
     if (["correct", "fixed", "unsure"].includes(reply.verdict) && reply.options.every((o) => typeof o === "string")) {
       return reply;
     }
@@ -268,6 +299,15 @@ function withoutContext(option: string, core: string, before: string, after: str
   return option;
 }
 
+/**
+ * Whether an answer holds only some of the passage, such as just the words that were corrected.
+ * That must never be put in the place of all of it.
+ */
+export function isPartial(option: string, core: string): boolean {
+  const letters = (s: string) => s.replace(/[^\p{L}\p{N}]/gu, "").length;
+  return isPassage(core) && letters(option) < letters(core) * 0.75;
+}
+
 /** Turns Claude's answer into full replacements for the text, and decides what to do with them. */
 export function interpret(passage: Passage, reply: Reply): Pick<Suggestion, "verdict" | "options"> {
   const { lead, core, trail } = splitEdges(passage.text);
@@ -316,7 +356,15 @@ export async function checkSpelling(passage: Passage, opts: CheckOptions): Promi
   const timeout = AbortSignal.timeout(effort && effort !== "low" ? TIMEOUT_THINKING_MS : TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const around = { text: core, before: (passage.before ?? "") + lead, after: trail + (passage.after ?? "") };
-  const ask = () => send({ apiKey, model, effort, passage: around, choices, signal });
+  const ask = async () => {
+    // Nothing usable in the answer: ask once more, for just the corrected text.
+    for (const wanted of [choices, false]) {
+      const answer = await send({ apiKey, model, effort, passage: around, choices: wanted, signal });
+      const options = answer.options.filter((o) => !isPartial(o, core));
+      if (options.length || answer.verdict === "correct") return { ...answer, options };
+    }
+    throw new SpellingError("Claude's answer wasn't complete. Try again");
+  };
 
   let started = Date.now();
   let reply: Reply;

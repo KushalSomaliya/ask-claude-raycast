@@ -5,7 +5,7 @@
  */
 import { LaunchType, LocalStorage, Toast, getPreferenceValues, launchCommand, showHUD, showToast } from "@raycast/api";
 import { currentMac } from "./mac";
-import { SpellingError, Suggestion, checkSpelling, isSpellingSized, problemText } from "./spelling";
+import { SpellingError, Suggestion, checkSpelling, isSpellingSized, listModels, problemText } from "./spelling";
 import { outcomeText, short } from "./spelling-text";
 import { Mac, Target, findTarget, replaceTarget } from "./target";
 
@@ -79,6 +79,8 @@ export default async function Command() {
     keepRaycast ||= known?.keepRaycast === true;
     await finish(problemText(err), false, known?.details);
   }
+  // Once a day, now that nobody's waiting: "Fastest" should move on when a newer model comes out.
+  await listModels(LocalStorage, getPreferenceValues<{ apiKey?: string }>().apiKey ?? "");
 }
 
 /**
