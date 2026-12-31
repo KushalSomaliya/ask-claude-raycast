@@ -43,6 +43,31 @@ Replacing a key here doesn't cancel the old one. If you no longer use it, delete
 
 The key you typed on first launch stays in Raycast's own settings, unused, because an extension can't change that field. If you later type a different key there (`⌘K`, then **Configure Extension**), that one becomes the key in use.
 
+## Fix spelling anywhere
+
+Press your hotkey in any app and the word at the cursor is corrected right there. `⌘Z` undoes it in most apps.
+
+| Where the cursor (`│`) is | What gets fixed |
+| --- | --- |
+| `hey thre │` | `thre`, the word before it |
+| `hey there hw│o are you` | `hwo`, the word it's in |
+| some text is selected | every typo in it, up to a few sentences |
+
+**Set it up once:**
+
+1. Open Raycast Settings (`⌘,` in Raycast) → **Extensions** → **Ask Claude**, and record a **Hotkey** for **Fix Spelling**. Extensions can't set one for you.
+2. If macOS or Raycast asks for Accessibility access, allow it (**System Settings → Privacy & Security → Accessibility → Raycast**). It's needed to read and replace text.
+
+If a word could be several things, a list opens: `Enter` puts the highlighted one in place, `Esc` leaves your text alone. Not the word you meant? Press the hotkey again on it for other spellings.
+
+Claude also gets the text around the word, so it can tell "their" from "there", but only the word itself is changed. Wording, grammar and punctuation stay as they were.
+
+**In Raycast itself:** it also works on what you're typing in Raycast, such as its search field or a question in Ask Claude. A list would cover what you're typing, so there the best guess goes straight in, and pressing the hotkey again swaps in the next one.
+
+**Model and effort:** Fix Spelling has its own setting, separate from your chats. It starts on **Fastest**: the newest Haiku your key has, without thinking first. When a newer Haiku comes out, it moves to that by itself within a day or so. To change it, press `⌘⇧P` in the list or in Ask Claude, pick a model, then pick its effort level. The list shows which model answered and how long it took, so you can compare. Higher effort is slower.
+
+**How it finds the word:** most apps let macOS read their text. In those that don't (Google Docs, VS Code, some text boxes on web pages), Fix Spelling selects a few words around the cursor with the keyboard to read them, then puts the cursor back, so you'll see a quick flash. The first run takes a second or two longer, while it builds a small helper on your Mac from `assets/text-at-cursor.m`. That uses Apple's command line tools, which come with git; without them, select the word first. If the helper can't be built or run, the message says why. In a terminal, select the word and the fix is copied for you to paste.
+
 ## Images
 
 Copy a screenshot (`⌘⌃⇧4`), a picture from a web page, or an image file in Finder, then press `⌘V` in Ask Claude. A thumbnail shows under the chat; ask your question and press Enter (or just press Enter to send the image on its own). `⌘⇧⌫` removes an attached image before sending (with several, it lets you pick which). Pasting text with `⌘V` works as usual.
@@ -86,11 +111,20 @@ If Ask Claude ever won't open, update from Terminal instead: run `git pull && np
 | `⌘⌥C` | Copy conversation |
 | `⌃X` | Delete chat |
 
+Fix Spelling's hotkey is yours to choose. In its list:
+
+| Keys | Action |
+| --- | --- |
+| `Enter` | Replace the word |
+| `⌘R` | Get more suggestions |
+| `⌘⇧P` | Switch spelling model and effort (also in Ask Claude) |
+
 ## Privacy and security
 
 - Your API key is stored by Raycast in its encrypted database on your Mac, whether you typed it on first launch or replaced it with **Change API Key**. It is **not** written to any file in this folder, so sharing this folder never shares your key.
 - **Change API Key** hides what you type and only ever shows a key's last four characters. What you paste is sent to `api.anthropic.com` to be checked only if it's shaped like an Anthropic key (starts with `sk-ant-`), so something else pasted by mistake never leaves your Mac.
 - Your questions and chats go to one server only: `https://api.anthropic.com`. The update check talks to this extension's GitHub repo (a plain `git fetch`), which sends nothing about you or your chats.
+- Fix Spelling sends the word or selection, and up to 300 characters on each side of it, to `api.anthropic.com` when you press its hotkey, and never at any other time. Password fields are never read. Only the last thing it checked is kept, on your Mac, to notice when you press the hotkey again.
 - Chats and the model list are saved in Raycast's local storage on your Mac, and pasted images in Ask Claude's folder there. Nothing is sent anywhere else.
 - Error messages are scrubbed of anything that looks like an API key.
 - If a key ever leaks, delete it in the Claude Console, create a new one, and switch to it with **Change API Key**.
